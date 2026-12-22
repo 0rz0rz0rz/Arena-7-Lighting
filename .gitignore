@@ -7,3 +7,9 @@ __pycache__/
 /PLAN-inbox.md
 /dist/
 /appimage/cache/
+.vscode/
+.DS_Store
+Thumbs.db
+.env
+settings.toml
+*.log
