@@ -21,39 +21,35 @@ within about a second.
   </tr>
 </table>
 
-Four ways to use it:
+Three ways to run it, plus tests and requirements below.
 
 ## (a) Core daemon + control window
 
 The daemon (`arena-7-lighting/ambient.py`) renders the lights; the control
-window (`arena-7-lighting/main.py`) is a PySide6 WebEngine view of the same
-shared Luau UI the Noctalia plugin uses — Umbriel-Settings-style, themed by
-Noctalia when available (user palette → KDE color scheme → Qt palette
-fallback). It edits the config and controls the daemon through a systemd
-user service. Full details:
+window (`arena-7-lighting/main.py`) is a PySide6 WebEngine view of the shared
+Luau UI the Noctalia plugin uses, themed by Noctalia. Details:
 [arena-7-lighting/README.md](arena-7-lighting/README.md).
 
-One-time setup — run these from a checkout of this repo:
+One-time setup, from a checkout of this repo:
 
-Let your user talk to the speakers (**needs sudo**), then unplug and replug
-the USB cable:
+- **Grant hidraw access** (**sudo**), then unplug and replug the USB cable:
 
-```
-sudo cp arena-7-lighting/99-arena-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
-```
+  ```
+  sudo cp arena-7-lighting/99-arena-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
+  ```
 
-Install the autostart service (the unit's `__ARENA_DIR__` placeholder is
-substituted with this checkout's path):
+- **Install the daemon autostart** (systemd user service; `__ARENA_DIR__` is
+  replaced with this checkout's path):
 
-```
-mkdir -p ~/.config/systemd/user && sed "s|__ARENA_DIR__|$PWD/arena-7-lighting|" arena-7-lighting/arena-7-lighting.service > ~/.config/systemd/user/arena-7-lighting.service && systemctl --user daemon-reload && systemctl --user enable arena-7-lighting.service
-```
+  ```
+  mkdir -p ~/.config/systemd/user && sed "s|__ARENA_DIR__|$PWD/arena-7-lighting|" arena-7-lighting/arena-7-lighting.service > ~/.config/systemd/user/arena-7-lighting.service && systemctl --user daemon-reload && systemctl --user enable arena-7-lighting.service
+  ```
 
-Open the control window:
+- **Open the control window**:
 
-```
-python3 arena-7-lighting/main.py
-```
+  ```
+  python3 arena-7-lighting/main.py
+  ```
 
 ## (b) Noctalia plugin
 
