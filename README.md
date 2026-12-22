@@ -8,6 +8,19 @@ by one config file (`~/.config/arena-7-lighting/config.json`); the daemon
 hot-reloads it, so changes from any control surface below reach the lights
 within about a second.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/standalone-webview.png" alt="Standalone AppImage" width="320"></td>
+    <td><img src="docs/screenshots/plugin-panel.png" alt="Noctalia plugin panel" width="320"></td>
+  </tr>
+  <tr>
+    <td align="center">Standalone AppImage (webview, Noctalia-themed)</td>
+    <td align="center">Noctalia plugin panel</td>
+  </tr>
+</table>
+
 Four ways to use it:
 
 ## (a) Core daemon + control window
