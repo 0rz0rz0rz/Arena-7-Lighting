@@ -3,12 +3,11 @@
 #
 #   appimage/build-appimage.sh
 #
-# Needs network on the first run (downloads are then cached under
-# appimage/cache/). Every download (python-appimage base image, appimagetool,
-# the PySide6 wheels) is checked against appimage/pins.sh and the *.lock files
-# by fetch-pinned.sh; the AppImage's pip then installs only from those verified
-# wheels (PIP_NO_INDEX=1). The app bundles gui.py + the daemon modules with
-# PySide6-Essentials only — no numpy, no Noctalia.
+# Needs network access. Every download (python-appimage, the Python base image,
+# appimagetool and the wheels from requirements.txt with their dependencies) is
+# checked against appimage/pins.sh and the *.lock files first (fetch-pinned.sh;
+# downloads are cached under appimage/cache/); the AppImage's pip then installs
+# only from those verified wheels. Structure mirrors Umbriel-Settings' appimage/.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,16 +22,28 @@ arch="$(uname -m)"
 
 "$here/fetch-pinned.sh" "$work" "$arch"
 
-# Stage a clean copy: recipe metadata and the app modules (stdlib + PySide6
-# only; numpy is an optional runtime extra and must NOT be bundled). gui.py
-# imports ambient/arena_rgb/sampler from its own directory, so all four go
-# into one bundle folder; $APPIMAGE puts gui.py into child-process mode.
+# Stage a clean copy: recipe metadata, pinned requirements, and the app + the
+# shared UI it runs. Layout inside the AppImage:
+#   arena-7-lighting/{main.py,app_window.py,instance.py,host/,ambient.py,arena_rgb.py,sampler.py}
+#     (host/paths.py: PACKAGE_DIR = the dir holding host/)
+#   arena-7-lighting/ui_shared/{panel.luau,lib/,arena_helper.py}  (paths.BUNDLED_UI)
+#   arena-7-lighting/arena-7-lighting.png  (main.py's app_icon() looks beside itself)
+# The AppImage runtime sets $APPIMAGE, which puts arena_helper into
+# child-process mode for ambient.py; ARENA_CORE_DIR (entrypoint) is the
+# load_core() fallback to ambient.py in the bundle.
 mkdir -p "$work/recipe" "$work/extra"
 cp "$here"/recipe/* "$work/recipe/"
 cp "$here/requirements.txt" "$work/recipe/requirements.txt"
 app="$root/arena-7-lighting"
-mkdir -p "$work/extra/arena_lighting"
-cp "$app"/{gui.py,ambient.py,arena_rgb.py,sampler.py} "$work/extra/arena_lighting/"
+plugin="$root/noctalia-plugin/arena-7-lighting"
+mkdir -p "$work/extra/arena-7-lighting/ui_shared"
+cp "$app"/{main.py,app_window.py,instance.py,ambient.py,arena_rgb.py,sampler.py} \
+    "$work/extra/arena-7-lighting/"
+cp -R "$app/host" "$work/extra/arena-7-lighting/host"
+# The app runs the plugin's Luau UI; host/paths.py finds this bundled copy first.
+cp -R "$plugin"/panel.luau "$plugin"/arena_helper.py "$plugin"/lib \
+    "$work/extra/arena-7-lighting/ui_shared/"
+cp "$here/recipe/arena-7-lighting.png" "$work/extra/arena-7-lighting/"
 find "$work/extra" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 # --no-packaging leaves an AppDir; appimagetool is run here because
@@ -45,7 +56,7 @@ find "$work/extra" -name __pycache__ -type d -prune -exec rm -rf {} +
         "$work/venv/bin/python-appimage" build app --no-packaging \
         -b "$(echo "$work"/base/python*.AppImage)" -n arena-7-lighting \
         "$work/recipe" \
-        -x "$work/extra/arena_lighting"
+        -x "$work/extra/arena-7-lighting"
 )
 
 appdir="$(find "$work" -maxdepth 1 -mindepth 1 -type d -name '*-'"$arch" | head -n 1)"
@@ -55,38 +66,56 @@ if [ -f "$root/LICENSE" ]; then
     mkdir -p "$license_dir"
     cp "$root/LICENSE" "$license_dir/LICENSE"
 fi
+chmod -R a+rX "$appdir"
 
-# The app uses QtCore/Gui/Widgets with the xcb, wayland and offscreen platforms.
-# Drop the other PySide6 modules, the Qml/Quick/Labs stack, Qt libraries that
-# no kept module or plugin needs (checked with readelf below), tools and all
-# translations. Keep-list from the wheel's NEEDED graph: Core, DBus, Gui,
-# Widgets, XcbQpa, WaylandClient, WlShellIntegration, OpenGL (used by the
-# wayland graphics-integration-client plugins).
+# The app uses QtCore/Gui/Widgets/Network plus QtWebEngine (with QtWebChannel)
+# for its UI. WebEngine needs Qml/Quick/Positioning/OpenGL/PrintSupport
+# libraries, QtWebEngineProcess (Qt/libexec), its resources and locales. Drop
+# the other PySide6 modules and Qt libraries (3D, Multimedia/ffmpeg, Designer,
+# Charts, ...), tools and the remaining translations.
 pyside="$(find "$appdir" -type d -name PySide6 -path '*site-packages*' | head -n 1)"
 [ -n "$pyside" ] || { echo "PySide6 not found in AppDir" >&2; exit 1; }
 find "$pyside" -maxdepth 1 \( -name 'Qt*.abi3.so' -o -name 'Qt*.pyi' \) \
-    ! -name 'QtCore.*' ! -name 'QtGui.*' ! -name 'QtWidgets.*' ! -name 'QtDBus.*' -delete
+    ! -name 'QtCore.*' ! -name 'QtGui.*' ! -name 'QtWidgets.*' ! -name 'QtNetwork.*' \
+    ! -name 'QtWebChannel.*' ! -name 'QtWebEngineCore.*' ! -name 'QtWebEngineWidgets.*' \
+    ! -name 'QtPrintSupport.*' -delete
 find "$pyside" -maxdepth 1 -type f -name 'PySide6_*.json' -delete
-keep='libQt6Core\.so\.6|libQt6DBus\.so\.6|libQt6Gui\.so\.6|libQt6Widgets\.so\.6|libQt6XcbQpa\.so\.6|libQt6WaylandClient\.so\.6|libQt6WlShellIntegration\.so\.6|libQt6OpenGL\.so\.6'
-while read -r lib; do
-    basename "$lib" | grep -Eq "^($keep)$" || rm -f "$lib"
-done < <(find "$pyside/Qt/lib" -maxdepth 1 -name 'libQt6*.so*' -o -name 'libav*' -o -name 'libsw*')
-plugins="$pyside/Qt/plugins"
-# Platforms: desktop (xcb), wayland and the offscreen one (--selftest uses it).
-find "$plugins/platforms" -maxdepth 1 -name '*.so' \
-    ! -name 'libqxcb.so' ! -name 'libqwayland.so' ! -name 'libqoffscreen.so' -delete
-rm -f "$plugins/platforminputcontexts/libqtvirtualkeyboardplugin.so" \
-      "$plugins/imageformats/libqsvg.so" "$plugins/imageformats/libqpdf.so" \
-      "$plugins/wayland-decoration-client/libadwaita.so"
-rm -rf "$plugins"/{iconengines,vectorimageformats,networkinformation,tls,sqldrivers,printsupport,generic,qmltooling,designer,egldeviceintegrations,wayland-graphics-integration-server}
-rm -rf "$pyside"/Qt/{qml,metatypes,translations,typesystems,scripts,glue,doc,libexec} \
-       "$pyside"/include "$pyside"/svgtoqml "$pyside"/pyside6-*
-# The QML binding module is only loaded by the pruned QML modules; it would
-# keep libQt6Qml/libQt6Network alive. libpyside6.abi3.so itself stays (the
-# kept QtWidgets/QtGui modules load it).
-rm -f "$pyside"/libpyside6qml*
-for tool in assistant balsam balsamui designer linguist lrelease lupdate \
-    qmlformat qmllint qmlls qsb uic rcc deploy; do rm -rf "$pyside/$tool"; done
+find "$pyside/Qt/lib" -maxdepth 1 \( \
+    -name 'libQt63D*' -o -name 'libQt6Multimedia*' -o -name 'libQt6Designer*' -o -name 'libQt6Pdf*' \
+    -o -name 'libQt6Charts*' -o -name 'libQt6Graphs*' -o -name 'libQt6DataVisualization*' \
+    -o -name 'libQt6Location*' -o -name 'libQt6Sensors*' \
+    -o -name 'libQt6Bluetooth*' -o -name 'libQt6Nfc*' -o -name 'libQt6ShaderTools*' \
+    -o -name 'libQt6Help*' -o -name 'libQt6Test*' -o -name 'libQt6Sql*' \
+    -o -name 'libav*' -o -name 'libsw*' \
+    -o -name 'libQt6Quick3D*' -o -name 'libQt6SpatialAudio*' -o -name 'libQt6VirtualKeyboard*' \
+    -o -name 'libQt6RemoteObjects*' -o -name 'libQt6Scxml*' -o -name 'libQt6StateMachine*' \
+    -o -name 'libQt6TextToSpeech*' -o -name 'libQt6Serial*' -o -name 'libQt6HttpServer*' \
+    -o -name 'libQt6WebView*' -o -name 'libQt6Lottie*' \) -delete
+rm -f "$pyside"/Qt/plugins/platforminputcontexts/libqtvirtualkeyboardplugin.so
+find "$pyside/Qt/translations" -mindepth 1 -maxdepth 1 ! -name 'qtwebengine_locales' -exec rm -rf {} +
+# The UI is English and has no browser chrome: one WebEngine locale is enough,
+# and DevTools is unused.
+find "$pyside/Qt/translations/qtwebengine_locales" -type f ! -name 'en-US.pak' -delete
+rm -f "$pyside/Qt/resources/qtwebengine_devtools_resources.pak"
+rm -rf "$pyside/Qt/qml" "$pyside/Qt/metatypes" "$pyside/include" "$pyside/glue" "$pyside/doc" \
+    "$pyside"/Qt/plugins/{designer,multimedia,qmltooling,sceneparsers,assetimporters,geometryloaders,renderers,renderplugins,sqldrivers,sensors,geoservices,webview,texttospeech,canbus,scxmldatamodel}
+for tool in assistant balsam balsamui designer linguist lrelease lupdate qmlformat qmllint qmlls qsb \
+    uic rcc deploy; do rm -rf "${pyside:?}/$tool"; done
+rm -rf "${pyside:?}"/pyside6-*
+# Qt/qml is gone, so the Quick Controls styles, dialogs, templates and Labs
+# modules can never be imported; the compositor, UiTools and QML compiler
+# libraries serve other Qt tools only.
+find "$pyside/Qt/lib" -maxdepth 1 \( \
+    -name 'libQt6QuickControls2*' -o -name 'libQt6QuickDialogs2*' -o -name 'libQt6QuickTemplates2*' \
+    -o -name 'libQt6Labs*' -o -name 'libQt6QmlCompiler*' -o -name 'libQt6UiTools*' \
+    -o -name 'libQt6WaylandCompositor*' -o -name 'libQt6WaylandEglCompositorHwIntegration*' \
+    -o -name 'libQt6QuickTest*' -o -name 'libQt6QmlLocalStorage*' -o -name 'libQt6FFmpegStub*' \
+    -o -name 'libQt6EglFs*' \) -delete
+# EGLFS (no display server), PDF images and positioning plugins: the app uses
+# xcb/Wayland/offscreen only.
+rm -rf "$pyside"/Qt/plugins/{wayland-graphics-integration-server,vectorimageformats,egldeviceintegrations,position} \
+    "$pyside"/Qt/plugins/imageformats/libqpdf.so \
+    "$pyside"/Qt/libexec/{qmlcachegen,qmlimportscanner,qmltyperegistrar}
 
 # python-appimage ships pip/build tooling, Tk and the stdlib test suite; the
 # app needs none of them.
@@ -103,7 +132,7 @@ done
 # Fail the build rather than ship a Qt library or plugin whose dependency was
 # pruned above.
 command -v readelf >/dev/null || { echo "readelf (binutils) is required" >&2; exit 1; }
-missing="$(find "$pyside" -type f \( -name '*.so' -o -name '*.so.*' \) -print0 \
+missing="$(find "$pyside" -type f \( -name '*.so' -o -name '*.so.*' -o -name QtWebEngineProcess \) -print0 \
     | xargs -0 readelf -d 2>/dev/null \
     | sed -n 's/.*NEEDED.*\[\(libQt6[A-Za-z0-9]*\.so[.0-9]*\)\].*/\1/p' | sort -u \
     | while read -r lib; do [ -e "$pyside/Qt/lib/$lib" ] || echo "$lib"; done)"

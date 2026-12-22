@@ -1,4 +1,9 @@
 # Bundled into the AppImage by the base image's pip at build time (wheels only:
 # PIP_NO_INDEX=1 + PIP_FIND_LINKS in build-appimage.sh). Pinned versions and
 # sha256 hashes for the fetch step: requirements.lock.
-PySide6-Essentials==6.12.1
+# PySide6 6.12.0 is the meta wheel: it pulls Essentials (QtCore/Gui/Widgets/Network),
+# Addons (QtWebChannel) and WebEngine (QtWebEngineCore/Widgets); lupa is Lua 5.4
+# for host/runtime.py. tomlkit is NOT needed (noctalia_theme.py uses stdlib
+# tomllib); numpy stays an optional extra (sampler.py has a plain-Python fallback).
+PySide6==6.12.0
+lupa==2.8

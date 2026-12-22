@@ -45,18 +45,23 @@ right now, press **Start** in the GUI (step c).
 
 ### (c) Open the control window
 
-Pick **Arena 7 Lighting** in your app menu, or run:
+Run:
 
 ```
-python3 arena-7-lighting/gui.py
+python3 arena-7-lighting/main.py
 ```
 
-The command `arena-gui` does the same thing. It lives in `~/.local/bin`
-(if you installed the wrapper from the project folder).
+The window is a PySide6 WebEngine view of the same shared Luau UI the Noctalia
+plugin uses (quick row, zone cards, global sliders, presets, Start/Stop), in
+the Umbriel-Settings look, themed by Noctalia when available (user palette →
+KDE color scheme → Qt palette fallback). It reads and writes the same config
+file as the plugin and controls the daemon through the systemd user service.
+Tests for the window and the helper: `python3 tests/run.py` from the repo root
+([root README](../README.md)).
 
 ## Daily use
 
-Open the GUI from step (c). What it does:
+Open the control window from step (c). What it does:
 
 - **Quick buttons** — All Ambient, All Cycle, All Off set every zone at once.
 - **Zone cards** (left base, left rear, right base, right rear) — pick the
@@ -96,5 +101,5 @@ Every change reaches the lights within about a second — no restart needed.
   `journalctl --user -u arena-7-lighting.service -n 20`.
 - **The settings look different after the update** — they migrated
   automatically; `config.json.v1.bak` is your old setup.
-- **The GUI says the daemon is stopped** — press **Start**, or run
+- **The control window says the daemon is stopped** — press **Start**, or run
   `systemctl --user start arena-7-lighting.service`.

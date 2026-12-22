@@ -1,0 +1,136 @@
+/* Vendored verbatim from Umbriel-Settings (MIT). */
+/* Look of Noctalia's declarative UI; colors come from the theme variables (--primary, --surface, ...). */
+@font-face { font-family: "Tabler Icons"; src: url("fonts/tabler-icons.ttf"); }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  background: var(--surface); color: var(--on_surface); font-family: var(--font); font-size: 13px;
+  -webkit-font-smoothing: antialiased; user-select: none;
+}
+#root { height: 100%; display: flex; flex-direction: column; }
+#root > * { flex: 1 1 auto; min-height: 0; }
+
+.flex { display: flex; min-width: 0; min-height: 0; }
+.col { flex-direction: column; }
+.rowdir { flex-direction: row; }
+.resize-watch { overflow: hidden; }  /* onResize containers: their size comes from the layout, not the content */
+.scroll { overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }  /* rows don't narrow when it appears */
+.scroll > .inner { display: flex; flex-direction: column; min-height: min-content; }
+.clickable { cursor: pointer; }
+.clickable:hover { filter: brightness(1.12); }
+.clickable:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: 1px;
+}
+
+.label { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.35; }
+.label.clamp { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.glyph { font-family: "Tabler Icons"; font-style: normal; line-height: 1; display: inline-flex; flex: none; }
+
+/* buttons */
+button {
+  font: inherit; color: var(--on_surface); background: transparent; border: 1px solid transparent;
+  border-radius: calc(10px * var(--radius-scale, 1)); height: 38px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px;
+  justify-content: center; cursor: pointer; flex: none; white-space: nowrap;
+}
+button.sm { height: 32px; padding: 0 10px; border-radius: calc(8px * var(--radius-scale, 1)); }
+button.icon { padding: 0; width: 38px; }
+button.icon.sm { width: 32px; }
+button.default, button.secondary { background: var(--surface_container_high); }
+button.primary, button.selected { background: var(--primary); color: var(--on_primary); }
+button.outline { border-color: var(--outline_variant); }
+button.ghost:hover, button.outline:hover, button.default:hover { background: color-mix(in srgb, var(--on_surface) 8%, transparent); }
+button.primary:hover { filter: brightness(1.08); }
+button.destructive { background: var(--error); color: var(--on_error); }
+button.selected { border-color: transparent; }
+button.secondary.selected { background: var(--surface_container_highest); color: var(--on_surface);
+  border-color: var(--outline_variant); }
+button:disabled { opacity: 0.45; cursor: default; filter: none; }
+
+/* inputs */
+input.text, select {
+  font: inherit; color: var(--on_surface); background: var(--surface_container_low);
+  border: 1px solid var(--outline_variant); border-radius: calc(8px * var(--radius-scale, 1)); height: 38px; padding: 0 12px; min-width: 0;
+}
+input.text.sm, select.sm { height: 32px; }
+input.text:focus, select:focus { border-color: var(--primary); outline: none; }
+input.text::placeholder { color: var(--on_surface_variant); opacity: 0.7; }
+input.text:disabled, select:disabled { opacity: 0.45; }
+select { padding-right: 28px; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--on_surface_variant) 50%),
+                    linear-gradient(135deg, var(--on_surface_variant) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+select option { background: var(--surface_container); color: var(--on_surface); }
+
+/* toggle */
+.switch { position: relative; width: 44px; height: 26px; flex: none; display: inline-block; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch .track { position: absolute; inset: 0; border-radius: 13px; background: var(--surface_container_highest);
+  border: 1px solid var(--outline_variant); cursor: pointer; transition: background 0.12s; }
+.switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 9px;
+  background: var(--on_surface_variant); transition: transform 0.12s, background 0.12s; }
+.switch input:checked + .track { background: var(--primary); border-color: var(--primary); }
+.switch input:checked + .track::after { transform: translateX(18px); background: var(--on_primary); }
+.switch input:disabled + .track { opacity: 0.45; cursor: default; }
+
+/* slider */
+input[type=range] { -webkit-appearance: none; appearance: none; height: 32px; background: transparent; min-width: 60px; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
+  background: linear-gradient(to right, var(--primary) var(--fill, 0%), var(--surface_container_highest) var(--fill, 0%)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 9px; margin-top: -6px;
+  background: var(--primary); border: 2px solid var(--surface); }
+
+.separator { background: var(--outline_variant); flex: none; }
+
+/* markdown */
+.markdown { line-height: 1.45; user-select: text; }
+.markdown p { margin: 0 0 8px; }
+.markdown code { background: var(--surface_container_high); padding: 1px 5px; border-radius: calc(5px * var(--radius-scale, 1)); }
+.markdown pre { background: var(--surface_container_low); border-radius: calc(10px * var(--radius-scale, 1)); padding: 10px 12px; margin: 0;
+  overflow-x: auto; font-size: 12px; line-height: 1.4; }
+.markdown pre code { background: none; padding: 0; }
+.markdown .add { color: var(--tertiary); }
+.markdown .del { color: var(--error); }
+.markdown .hunk { color: var(--on_surface_variant); }
+
+/* color picker */
+.picker { background: var(--surface_container_high); border-radius: calc(12px * var(--radius-scale, 1)); padding: 10px; gap: 8px; }
+.picker input[type=color] { width: 100%; height: 120px; border: none; border-radius: calc(8px * var(--radius-scale, 1)); padding: 0; background: none; cursor: pointer; }
+.picker .alpha-row { gap: 8px; align-items: center; }
+.picker .alpha-row .label { font-size: 12px; }
+.picker .alpha-row input[type=range] { flex: 1; }
+.picker .hex { width: 110px; }
+.picker .swatches { gap: 6px; flex-wrap: wrap; }
+.picker .swatch { width: 22px; height: 22px; border-radius: calc(6px * var(--radius-scale, 1)); border: 1px solid var(--outline_variant); cursor: pointer; }
+
+/* scrollbars */
+::-webkit-scrollbar { width: 10px; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--on_surface) 25%, transparent); border-radius: 5px;
+  border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+.tooltip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface_container_highest);
+  color: var(--on_surface); border: 1px solid var(--outline_variant); border-radius: calc(8px * var(--radius-scale, 1)); padding: 6px 9px;
+  font-size: 12px; max-width: 360px; white-space: pre-line; box-shadow: 0 4px 14px var(--shadow, rgb(0 0 0 / 0.3)); }
+
+/* Narrow app windows: the sidebar shows icons only; each item keeps its name as tooltip and aria-label. */
+@media (max-width: 899px) {
+  [data-key="sidebar"] { width: 60px !important; padding-left: 6px !important; padding-right: 6px !important; }
+  [data-key="sidebar"] .label, [data-key="sidebar"] input, [data-key="search-clear"], [data-key^="navsec-"] {
+    display: none; }
+  [data-key="sidebar"] [data-key^="nav-"] { justify-content: center; }
+  /* an unsaved count shrinks to a dot next to the icon */
+  [data-key^="navb-"] { width: 8px; height: 8px; padding: 0 !important; border-radius: 4px !important;
+    background: var(--primary) !important; margin-left: -6px; }
+}
+
+/* drag and drop (dragdrop.js) */
+.drag-source { cursor: grab; touch-action: none; }
+body.dragging, body.dragging * { cursor: grabbing !important; }
+.drop-zone { flex-shrink: 0; border-radius: calc(8px * var(--radius-scale, 1)); transition: height 120ms ease-out; }
+.drop-zone.drop-over { background: color-mix(in srgb, var(--primary) 18%, transparent);
+  box-shadow: inset 0 0 0 2px var(--primary); }
+.drag-lifted { display: none !important; }
+.drag-dimmed { opacity: 0.28; }  /* Noctalia: the source at 28 %, its floating copy at 96 % */
+.drag-ghost { position: fixed; z-index: 1000; pointer-events: none; opacity: 0.96; margin: 0;
+  box-shadow: 0 8px 24px var(--shadow, rgb(0 0 0 / 0.35)); border-radius: calc(10px * var(--radius-scale, 1)); }

@@ -28,6 +28,8 @@ local S = {
   presetName = "",      -- seeds the uncontrolled name input
   presetNameSeq = 0,    -- bump to recreate the input (clears it after a save)
   draft = {},           -- slider values mid-drag, keyed like the slider keys
+  -- expandedZone: index of the zone whose picker is open; nil = all collapsed.
+  -- One value, not per-zone flags: opening a zone collapses the previous (accordion).
   error = "",
   pollMs = 0,
 }
@@ -250,36 +252,50 @@ local function zoneCard(index)
   local hueKey = "hue:" .. index
   local hue = tonumber(z.hue_offset) or 0
   local shownHue = S.draft[hueKey] or hue
-  return card({
+  local styleSelect = ui.select({ key = "style:" .. index, options = STYLE_LABELS,
+                                  selectedIndex = styleIndex(style),
+                                  onChange = function(idx)
+                                    local picked = STYLES[(tonumber(idx) or 0) + 1]
+                                    if picked then writeZone(index, { style = picked }) else render() end
+                                  end })
+  local rows = {
     ui.label({ text = ZONES[index + 1], fontWeight = "semibold" }),
-    ui.select({ key = "style:" .. index, options = STYLE_LABELS,
-                selectedIndex = styleIndex(style),
-                onChange = function(idx)
-                  local picked = STYLES[(tonumber(idx) or 0) + 1]
-                  if picked then writeZone(index, { style = picked }) else render() end
-                end }),
-    ui.colorPicker({ key = "color:" .. index, value = toHex(z.color), enabled = colorOn,
-                     onChangeEnd = function(hex)
-                       local rgb = fromHex(hex)
-                       if rgb then writeZone(index, { color = rgb }) else render() end
-                     end }),
+    -- The swatch row stays in both states: its swatch toggles this zone's picker.
     ui.row({ gap = 8, align = "center" }, {
-      muted("Hue offset", 120),
-      ui.slider({ key = "slider:" .. hueKey, min = 0, max = 359, step = 1, value = shownHue,
-                  enabled = hueOn, flexGrow = 1,
-                  onChange = function(text)
-                    local n = tonumber(text)
-                    if n then S.draft[hueKey] = n end
-                    render()
-                  end,
-                  onDragEnd = function()
-                    local v = S.draft[hueKey]
-                    S.draft[hueKey] = nil
-                    if v then writeZone(index, { hue_offset = v }) else render() end
-                  end }),
-      muted(("%d°"):format(shownHue), 40, "end"),
+      styleSelect,
+      ui.box({ key = "swatch:" .. index, fill = toHex(z.color), width = 24, height = 24, radius = 6,
+              tooltip = "Show/hide color picker",
+              onClick = function()
+                if S.expandedZone == index then S.expandedZone = nil else S.expandedZone = index end
+                render()
+              end }),
     }),
-  })
+  }
+  if S.expandedZone == index then
+    -- No width prop -> the picker fills the card width (5.8.0 ignores it anyway).
+    table.insert(rows, ui.colorPicker({ key = "color:" .. index, value = toHex(z.color), enabled = colorOn,
+                                        onChangeEnd = function(hex)
+                                          local rgb = fromHex(hex)
+                                          if rgb then writeZone(index, { color = rgb }) else render() end
+                                        end }))
+  end
+  table.insert(rows, ui.row({ gap = 8, align = "center" }, {
+    muted("Hue offset", 120),
+    ui.slider({ key = "slider:" .. hueKey, min = 0, max = 359, step = 1, value = shownHue,
+                enabled = hueOn, flexGrow = 1,
+                onChange = function(text)
+                  local n = tonumber(text)
+                  if n then S.draft[hueKey] = n end
+                  render()
+                end,
+                onDragEnd = function()
+                  local v = S.draft[hueKey]
+                  S.draft[hueKey] = nil
+                  if v then writeZone(index, { hue_offset = v }) else render() end
+                end }),
+    muted(("%d°"):format(shownHue), 40, "end"),
+  }))
+  return card(rows)
 end
 
 local function globalCard()
@@ -368,6 +384,7 @@ function onOpen(_context)
   S.loaded = false
   S.error = ""
   S.draft = {}
+  S.expandedZone = nil
   S.pollMs = 0
   render()
   panel.setNeedsFrameTick(true)

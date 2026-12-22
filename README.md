@@ -10,11 +10,14 @@ within about a second.
 
 Four ways to use it:
 
-## (a) Core daemon + GUI
+## (a) Core daemon + control window
 
-The daemon (`arena-7-lighting/ambient.py`) renders the lights; the PySide6
-GUI (`arena-7-lighting/gui.py`) edits the config and controls the daemon
-through a systemd user service. Full details:
+The daemon (`arena-7-lighting/ambient.py`) renders the lights; the control
+window (`arena-7-lighting/main.py`) is a PySide6 WebEngine view of the same
+shared Luau UI the Noctalia plugin uses — Umbriel-Settings-style, themed by
+Noctalia when available (user palette → KDE color scheme → Qt palette
+fallback). It edits the config and controls the daemon through a systemd
+user service. Full details:
 [arena-7-lighting/README.md](arena-7-lighting/README.md).
 
 One-time setup — run these from a checkout of this repo:
@@ -36,7 +39,7 @@ mkdir -p ~/.config/systemd/user && sed "s|__ARENA_DIR__|$PWD/arena-7-lighting|" 
 Open the control window:
 
 ```
-python3 arena-7-lighting/gui.py
+python3 arena-7-lighting/main.py
 ```
 
 ## (b) Noctalia plugin
@@ -67,21 +70,37 @@ noctalia msg panel-toggle 0rz0rz0rz/arena-7-lighting:main
 ## (c) Standalone AppImage
 
 For people without Noctalia: `dist/Arena-7-Lighting-0.1.0-x86_64.AppImage`
-bundles the GUI and the daemon. Rebuild it with:
+bundles the control window (WebEngine + shared UI) and the daemon. Rebuild it with:
 
 ```
 bash appimage/build-appimage.sh
 ```
 
 It needs the same one-time udev rule from (a) for hidraw access. Inside the
-AppImage there is no systemd unit: with `$APPIMAGE` set, the GUI runs
+AppImage there is no systemd unit: with `$APPIMAGE` set, the app runs
 `ambient.py` as a child process — Start/Stop manage that child, and the
-autostart toggle only saves the config flag (no `systemctl enable`).
+autostart toggle only saves the config flag (no `systemctl enable`). Check a
+build offscreen with `QT_QPA_PLATFORM=offscreen ./dist/*.AppImage --selftest`
+(renders the window, saves a PNG, prints the theme source).
 
-## (d) Requirements
+## (d) Tests
 
-- `python3` — daemon, GUI and plugin helper.
-- PySide6 — GUI only (bundled inside the AppImage).
+From a checkout:
+
+```
+python3 tests/run.py
+```
+
+Covers the control window render (offscreen WebEngine: labels, zero Lua/console
+errors), the helper `run()` file contract, theme resolution from a fixture
+color scheme, and child-mode start/stop/status. Everything is sandboxed: the
+real daemon, config and presets are never touched. Needs `python3`, PySide6
+(with WebEngine) and `lupa`.
+
+## (e) Requirements
+
+- `python3` — daemon, control window and plugin helper.
+- PySide6 (with WebEngine) + `lupa` — control window and tests (bundled inside the AppImage).
 - `grim` — screen capture for Ambient mode.
 - numpy — optional; the sampler falls back to the standard library.
 - Noctalia 5.4 or newer (plugin API 43) — only for the plugin.

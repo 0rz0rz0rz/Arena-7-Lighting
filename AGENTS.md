@@ -4,9 +4,16 @@
 - udev: TAG+=uaccess alone did NOT grant hidraw access here; GROUP="input" MODE="0660" rule is what works.
 - Headless GUI checks: QT_QPA_PLATFORM=offscreen + QWidget.grab() → PNG; no window on user's desktop.
 - Config v1→v2 migration keeps old file as config.json.v1.bak (never overwritten).
-- After editing ambient.py/gui.py, restart arena-7-lighting.service — old code stays in memory until then.
+- After editing ambient.py, restart arena-7-lighting.service — old code stays in memory until then.
 - Smoke-test the device with continuous writes (~10 s) before building on single-write probes: one write flushes at exit, a daemon stream does not.
 - `noctalia msg` splits args on whitespace: path sources with spaces truncate; edit `[[plugins.source]]` in ~/.local/state/noctalia/settings.toml instead (cp -p backup to .bak/ first, then `noctalia msg config-reload`).
 - Noctalia panel shows a "Loading…" shell ~1.5-2 s after panel-toggle; wait before grim for a content screenshot.
 - ambient.py config hot-reload is silent (no journal line); prove it via config mtime+content with the service PID unchanged.
 - AppImage GUI check: `QT_QPA_PLATFORM=offscreen ./dist/*.AppImage --selftest` prints the PNG path; a "propagateSizeHints()" stderr warning is benign.
+- Noctalia shell caches the [[panel]] manifest: plugin.toml changes need `noctalia msg plugins disable` + `enable`; config-reload/update do not refresh it.
+- noctalia 5.8 ignores ui.colorPicker `width` — wrap the picker in `ui.column({ width = N })` instead.
+- Attached panels center along the bar unless `open_near_click = true`; `msg panel-toggle` carries no click context, so follow cannot be tested via CLI.
+- AppImage child probe: run with the bundled `opt/python3.12/bin/python3.12`; `usr/bin/python3.12` is a bash wrapper (child cmdline starts `/bin/bash`), so argv checks fail.
+- Standalone app = vendored Umbriel-Settings host (`arena-7-lighting/host/`, web renderer verbatim); UI stays `noctalia-plugin/arena-7-lighting/panel.luau` run as the app entry.
+- AppImage bundle: helper sits in `ui_shared/`, `ambient.py` in `arena-7-lighting/` — load_core walks up; entrypoint also exports ARENA_CORE_DIR as fallback.
+- Offscreen WebEngine checks: import app_window before QApplication; teardown pools.shutdown → deleteLater → sendPostedEvents(DeferredDelete) or QtWebEngine crashes at exit.

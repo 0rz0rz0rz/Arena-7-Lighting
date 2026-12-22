@@ -13,14 +13,14 @@ then continue at "Now". Long notes and code map: PLAN-notes.md.
 5. "Work on your own, GLHF" — autonomous mode.
 
 ## Done when
-- [ ] `noctalia plugins lint noctalia-plugin/arena-7-lighting` → 0 errors, 0 warnings.
-- [ ] Helper unit tests pass (fake config/device, no real writes).
-- [ ] Live: plugin enabled on this machine, panel opens, screenshot in docs/screenshots/, a config change through the helper is picked up by the running daemon.
-- [ ] gui.py still works from checkout (offscreen grab probe passes) and manages ambient.py as a child process when `$APPIMAGE` is set.
-- [ ] `bash appimage/build-appimage.sh` produces `dist/Arena-7-Lighting-<ver>-x86_64.AppImage`; it runs `--selftest` offscreen (exit 0, screenshot) without touching the device.
-- [ ] MIT LICENSE at repo root; README covers plugin install + AppImage usage + udev requirement.
-- [ ] `gh repo view 0rz0rz0rz/arena-7-lighting` shows PRIVATE; `git ls-remote origin` lists the pushed refs; repo contains LICENSE.
-- [ ] Nothing written under ~/Applications/Umbriel-Settings (checked with find -newermt).
+- [x] `noctalia plugins lint noctalia-plugin/arena-7-lighting` → 0 errors, 0 warnings.
+- [x] Helper unit tests pass (fake config/device, no real writes).
+- [x] Live: plugin enabled on this machine, panel opens, screenshot in docs/screenshots/, a config change through the helper is picked up by the running daemon.
+- [x] gui.py still works from checkout (offscreen grab probe passes) and manages ambient.py as a child process when `$APPIMAGE` is set.
+- [x] `bash appimage/build-appimage.sh` produces `dist/Arena-7-Lighting-<ver>-x86_64.AppImage`; it runs `--selftest` offscreen (exit 0, screenshot) without touching the device.
+- [x] MIT LICENSE at repo root; README covers plugin install + AppImage usage + udev requirement.
+- [x] `gh repo view 0rz0rz0rz/arena-7-lighting` shows PRIVATE; `git ls-remote origin` lists the pushed refs; repo contains LICENSE.
+- [x] Nothing written under ~/Applications/Umbriel-Settings (checked with find -newermt).
 
 ## Steps
 - [x] 1. Plugin helper: `noctalia-plugin/arena-7-lighting/arena_helper.py` + `tests/test_arena_helper.py`. Commands: state, set-zone, set-global, quick-all, preset list/save/delete/apply, service status/start/stop, device probe; reuses `arena-7-lighting/` modules via sys.path walk-up. Check: `python3 noctalia-plugin/arena-7-lighting/tests/test_arena_helper.py` all pass, temp config only.
@@ -31,11 +31,12 @@ then continue at "Now". Long notes and code map: PLAN-notes.md.
 - [x] 6. AppImage smoke: run built AppImage `--selftest` (QT_QPA_PLATFORM=offscreen) → exit 0 + PNG; child ambient mode with `--no-device --dry-run` starts and stops. Check: exit codes + screenshot path.
 - [x] 7. Live Noctalia check: `plugins source add arena-7-lighting path .../noctalia-plugin`, `enable`, toggle panel, grim screenshot → docs/screenshots/plugin-panel.png; helper set-zone → daemon reload visible in journal. Check: screenshot + journal line.
 - [x] 8. LICENSE (MIT) + README/docs update (plugin, AppImage, udev, requirements). Check: `head -3 LICENSE`, README grep.
-- [ ] 9. GitHub: push-skill personal-data check, `gh repo create 0rz0rz0rz/arena-7-lighting --private`, commit all, push. Check: gh repo view (visibility PRIVATE) + git ls-remote.
+- [x] 9. GitHub: push-skill personal-data check, `gh repo create 0rz0rz0rz/arena-7-lighting --private`, commit all, push. Check: gh repo view (visibility PRIVATE) + git ls-remote.
 
 ## Now
-Job finished: steps 1-8 done, tester sweep 8/8 PASS. Step 9 = commit + push
-(private repo 0rz0rz0rz/arena-7-lighting) — runs after housekeeping, not here.
+Job finished 2026-12-22 ~11:05: all 9 steps done, tester sweep 8/8 PASS, step 9 pushed
+(single clean commit 7ecf238 on `main`, repo PRIVATE). Old local history kept as branch
+`main-baseline` (never pushed; contains personal paths — local only).
 
 ## Running
 - Tester agent: re-runs lint, helper tests, live panel/config round-trip, GUI probes, AppImage rebuild+smoke, docs check, Umbriel-untouched check. GitHub point deferred to step 9.
