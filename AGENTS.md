@@ -20,3 +20,4 @@
 - Standalone app = vendored Umbriel-Settings host (`arena-7-lighting/host/`, web renderer verbatim); UI stays `noctalia-plugin/arena-7-lighting/panel.luau` run as the app entry.
 - AppImage bundle: helper sits in `ui_shared/`, `ambient.py` in `arena-7-lighting/` — load_core walks up; entrypoint also exports ARENA_CORE_DIR as fallback.
 - Offscreen WebEngine checks: import app_window before QApplication; teardown pools.shutdown → deleteLater → sendPostedEvents(DeferredDelete) or QtWebEngine crashes at exit.
+- Background subagent running: reply with plain text only — no tool calls, not even a no-op `execute`. The background-result message wakes the session on its own.
