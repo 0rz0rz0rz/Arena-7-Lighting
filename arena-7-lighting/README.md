@@ -2,9 +2,10 @@
 
 ## What this is
 
-This makes your SteelSeries Arena 7 speakers mirror your screen: the median
-color of the outer left 20% strip of your display lights the two left zones,
-the outer right strip lights the two right zones (the middle 60% is ignored).
+This makes your SteelSeries Arena 7 speakers mirror your screen: the
+edge-weighted median color of the outer left 20% strip of your display lights
+the two left zones (colors nearest the screen edge count most), the outer
+right strip lights the two right zones (the middle 60% is ignored).
 
 Each of the four zones (left base, left rear, right base, right rear) gets
 its own style and color: **Ambient** (screen mirror), **Static color**,

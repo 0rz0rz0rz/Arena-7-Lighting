@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Screen sampler for Arena ambient lighting.
 
-Captures the screen with grim (PPM/P6) and reports the MEDIAN COLOR of the
-OUTER LEFT and RIGHT 20% strips of the display (the middle 60% is
-ignored), smoothed across calls with an exponential moving average. A
-thin bright window border on a dark desktop cannot hijack the result:
-the median follows the majority of pixels in each strip.
+Captures the screen with grim (PPM/P6) and reports the EDGE-WEIGHTED MEDIAN
+COLOR of the OUTER LEFT and RIGHT 20% strips of the display (the middle 60%
+is ignored), smoothed across calls with an exponential moving average.
+Within each strip every column's weight falls linearly from 1.0 at the
+screen edge to 0.0 at the strip's inner boundary, so each side follows the
+color nearest its screen edge. A thin bright window border on a dark desktop
+still cannot hijack the result: the weighted median follows the majority of
+weighted pixels in each strip.
 
 Usage:
   sampler.py --once       capture once, print "left R,G,B" / "right R,G,B"
@@ -29,68 +32,109 @@ except ImportError:  # stdlib fallback if numpy ever goes missing
 
 
 def _median_strip_np(rgb_bytes, width, height, x0, x1):
-    """Exact per-channel median of columns [x0, x1) via 256-bin histograms.
+    """Edge-weighted per-channel median of columns [x0, x1) via 256-bin histograms.
+
+    Each column's weight falls linearly from 1.0 at the screen edge to 0.0
+    at the strip's inner boundary; the side follows the strip geometry (a
+    strip starting at x=0 is the left edge, any other strip is the right
+    edge). The weighted median is the first bin whose cumulative weight
+    reaches half of the total weight.
 
     np.median costs ~13 ms per 20% strip (two strips + capture would blow
-    the 20 ms budget); bincount + cumsum + searchsorted gives the identical
-    median in ~2.5 ms per strip. Even pixel counts average the two middle
-    values, like np.median. (Measured 2026-12-22, loadavg ~10.)
+    the 20 ms budget); weighted bincount + cumsum + searchsorted stays
+    inside it (weighted sample_pair on 2560x1440: median 17.8 ms, min
+    10.0 ms, loadavg ~9, measured 2026-12-22). Unlike the plain median,
+    which averaged the two middle values on even pixel counts, the
+    weighted path returns the single bin crossing half the total weight.
     """
-    img = np.frombuffer(rgb_bytes, dtype=np.uint8).reshape(height, width, 3)[:, x0:x1]
-    n = (x1 - x0) * height
-    i1, i2 = (n - 1) // 2, n // 2  # 0-based rank(s) of the middle value(s)
+    strip = np.frombuffer(rgb_bytes, dtype=np.uint8).reshape(height, width, 3)[:, x0:x1]
+    n_cols = x1 - x0
+    if n_cols <= 0:
+        return [0.0, 0.0, 0.0]
+    if n_cols == 1:  # single-column strip: no ramp possible, weight 1.0
+        col_w = np.ones(1, dtype=np.float64)
+    elif x0 == 0:  # left strip: 1.0 at x=0, 0.0 at the inner boundary
+        col_w = (n_cols - 1 - np.arange(n_cols, dtype=np.float64)) / (n_cols - 1)
+    else:  # right strip: 0.0 at the inner boundary, 1.0 at x=width-1
+        col_w = np.arange(n_cols, dtype=np.float64) / (n_cols - 1)
+    # Ravel the broadcast weights ONCE per strip: bincount's scatter is
+    # cheap, but re-materializing the (height, n_cols) float copy inside
+    # the channel loop cost ~2.7 ms per channel (fresh 5.9 MB allocation
+    # per call; measured 2026-12-22, loadavg ~10).
+    pix_w = np.broadcast_to(col_w[None, :], (height, n_cols)).ravel()
     out = []
     for c in range(3):
-        cum = np.cumsum(np.bincount(img[:, :, c].ravel(), minlength=256))
-        lo = int(np.searchsorted(cum, i1 + 1))
-        hi = int(np.searchsorted(cum, i2 + 1))
-        out.append((lo + hi) / 2.0)
+        cum = np.cumsum(
+            np.bincount(strip[:, :, c].ravel(), weights=pix_w, minlength=256)
+        )
+        out.append(float(np.searchsorted(cum, cum[-1] / 2.0)))
     return out
 
 
 def _median_strip_std(rgb_bytes, width, height, x0, x1):
-    """Median of every-4th-pixel samples in columns [x0, x1) (no numpy).
+    """Edge-weighted median of every-4th-pixel samples in columns [x0, x1).
 
-    Same sampling grid as the old stdlib path; slow, runs only if numpy
-    is unavailable.
+    No numpy. Same sampling grid as the old stdlib path, but each sample
+    carries its column's edge weight: linear from 1.0 at the screen edge to
+    0.0 at the strip's inner boundary, side inferred from geometry like
+    _median_strip_np. The weighted median is the first value whose running
+    weight total reaches half of all sample weight. Slow; runs only if
+    numpy is unavailable.
     """
     step = 4
+    n_cols = x1 - x0
+    if n_cols <= 0:
+        return [0.0, 0.0, 0.0]
+
+    def col_weight(i):  # i = column index within the strip
+        if n_cols == 1:  # single-column strip: no ramp possible, weight 1.0
+            return 1.0
+        return (n_cols - 1 - i) / (n_cols - 1) if x0 == 0 else i / (n_cols - 1)
+
     rs, gs, bs = [], [], []
     for y in range(0, height, step):
         row = y * width * 3
         for x in range(x0, x1, step):
             base = row + x * 3
-            rs.append(rgb_bytes[base])
-            gs.append(rgb_bytes[base + 1])
-            bs.append(rgb_bytes[base + 2])
+            w = col_weight(x - x0)
+            rs.append((rgb_bytes[base], w))
+            gs.append((rgb_bytes[base + 1], w))
+            bs.append((rgb_bytes[base + 2], w))
 
-    def median(vals):
-        vals.sort()
-        n = len(vals)
-        if n % 2:
-            return float(vals[n // 2])
-        return (vals[n // 2 - 1] + vals[n // 2]) / 2.0
+    def weighted_median(pairs):
+        pairs.sort(key=lambda p: p[0])
+        half = sum(w for _, w in pairs) / 2.0
+        acc = 0.0
+        for v, w in pairs:
+            acc += w
+            if acc >= half:
+                return float(v)
+        return float(pairs[-1][0])  # float-sum safety net
 
-    return [median(rs), median(gs), median(bs)]
+    return [weighted_median(rs), weighted_median(gs), weighted_median(bs)]
 
 
 def _region_color(rgb_bytes, width, height, x0, x1):
-    """Median color of columns [x0, x1)."""
+    """Edge-weighted median color of columns [x0, x1)."""
     if np is not None:
         return _median_strip_np(rgb_bytes, width, height, x0, x1)
     return _median_strip_std(rgb_bytes, width, height, x0, x1)
 
 
 def sample_pair(rgb_bytes, width, height, state):
-    """Return smoothed (left, right) median colors as integer (R,G,B) tuples.
+    """Return smoothed (left, right) edge-weighted median colors as
+    integer (R,G,B) tuples.
 
-    left = median color of columns [0, width//5); right = median color of
-    columns [4*(width//5), width). The middle 60% is ignored.
+    left = edge-weighted median of columns [0, width//5); right = of
+    columns [4*(width//5), width). Within each strip the column weight
+    falls linearly from 1.0 at the screen edge to 0.0 at the strip's inner
+    boundary, so each side leans toward the color nearest its screen edge.
+    The middle 60% is ignored.
 
     rgb_bytes: packed RGB, row-major, width*height*3 bytes.
     state: dict, mutated in place. Keys: "alpha" (float, default 0.3),
     "prev_left"/"prev_right" (float triples from the previous call).
-    First call on a fresh state returns the raw medians.
+    First call on a fresh state returns the raw weighted medians.
     """
     expected = width * height * 3
     if len(rgb_bytes) != expected:
@@ -244,6 +288,45 @@ def main(argv):
             print("expected (30, 40, 50) on both strips (majority wins)", file=sys.stderr)
             return 1
         print("PASS case 5: bright minority does not beat the majority color")
+
+        # Case 6 (user complaint, image-1 right-strip shape): the narrow
+        # band at the screen edge must beat the wider band further inside.
+        # Right strip: green on the inner 238 columns, blue on the outer
+        # 162 columns; with the edge ramp the blue carries ~65% of the
+        # weighted mass, so the right must lean blue, not green. Fresh
+        # state, one call: both sides exact.
+        w6, h6 = 2000, 100
+        edge6 = w6 // 5  # 400
+        row6 = (b"\x64\x64\x64" * edge6               # left strip: gray 100
+                + b"\xff\x00\xff" * (w6 - 2 * edge6)  # middle sentinel, ignored
+                + b"\x00\xff\x00" * 238               # green, inner side
+                + b"\x00\x00\xff" * (edge6 - 238))    # blue, screen-edge side
+        buf6 = bytearray(row6 * h6)
+        left, right = sample_pair(bytes(buf6), w6, h6, {"alpha": 0.3})
+        if left != (100, 100, 100) or right != (0, 0, 255):
+            print(f"FAIL case 6: left={left} right={right}", file=sys.stderr)
+            print("expected left=(100, 100, 100) right=(0, 0, 255): "
+                  "edge band beats wider inner band", file=sys.stderr)
+            return 1
+        print("PASS case 6: edge band (blue 162 cols) beats inner band (green 238 cols)")
+
+        # Case 7 (anti-hijack, mirror of case 2 on the reversed ramp): dark
+        # screen plus a 2-px bright red border down the RIGHT edge of the
+        # right strip, where the ramp weight is highest. 2 of 180 columns
+        # (~1% of pixels, ~2% of the weighted mass) stay far below half,
+        # so both strips keep the dark color.
+        w7, h7 = 900, 300
+        buf7 = bytearray(bytes((10, 6, 3)) * (w7 * h7))
+        for y in range(h7):
+            off = ((y * w7) + (w7 - 2)) * 3
+            buf7[off:off + 2 * 3] = b"\xff\x00\x00" * 2
+        left, right = sample_pair(bytes(buf7), w7, h7, {"alpha": 0.3})
+        if left != (10, 6, 3) or right != (10, 6, 3):
+            print(f"FAIL case 7: left={left} right={right}", file=sys.stderr)
+            print("expected both strips (10, 6, 3): bright border is a minority",
+                  file=sys.stderr)
+            return 1
+        print("PASS case 7: bright border at the screen edge stays ignored")
 
         print("PASS")
         return 0

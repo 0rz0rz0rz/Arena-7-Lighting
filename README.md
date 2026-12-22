@@ -1,12 +1,12 @@
 # Arena 7 Lighting
 
 SteelSeries Arena 7 speaker lighting for Linux. The speakers mirror your
-screen — each side samples the matching 20% strip of the display — or run
-per-zone styles (Static color, Color cycle, Breathing, Off) on the four
-zones: left base, left rear, right base, right rear. Everything is driven
-by one config file (`~/.config/arena-7-lighting/config.json`); the daemon
-hot-reloads it, so changes from any control surface below reach the lights
-within about a second.
+screen — each side samples the matching 20% strip of the display, weighted
+toward its screen edge — or run per-zone styles (Static color, Color cycle,
+Breathing, Off) on the four zones: left base, left rear, right base, right
+rear. Everything is driven by one config file
+(`~/.config/arena-7-lighting/config.json`); the daemon hot-reloads it, so
+changes from any control surface below reach the lights within about a second.
 
 ## Screenshots
 
