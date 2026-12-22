@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""Ambient lighting daemon for the SteelSeries Arena 7.
+
+Loop: capture screen at cfg fps (only when a zone is styled "ambient") ->
+per-zone colors at OUTPUT_FPS -> build 64-byte frame -> write hidraw.
+Config: JSON at ~/.config/arena-7-lighting/config.json, re-read each loop
+when its mtime changes (hot reload). Missing file/dir is created with
+defaults. A presets.json in the config dir is ignored by the daemon.
+
+Config schema v2:
+  {"version": 2,
+   "global": {"brightness": 0-100, "fps": 1-30, "smoothness": 0-100,
+              "autostart": bool},
+   "zones": [{"style": ambient|static|cycle|breath|off, "color": [r,g,b],
+              "hue_offset": 0-359} x 4]}
+  Zone order: 0=left-base, 1=left-rear, 2=right-base, 3=right-rear.
+
+v1 configs ({"mode": ..., "zones": [bool x4], ...}, as written by GUI v1)
+are migrated on load: the original bytes are copied to <config>.v1.bak
+(never overwritten) and the file is rewritten as v2.
+
+Normalized views, both accepting v1 and v2 dicts: sanitize_v2() (daemon,
+per-zone defaults filled) and sanitize() (flat v1 view for GUI v1).
+
+Per-zone styles:
+  ambient  outer-left/right third means -> zones 0,1 / 2,3, interpolated
+           between captures at OUTPUT_FPS (grim capture)
+  static   constant zone color
+  cycle    hue rotates 360 deg over ~10 s, shifted by the zone hue_offset
+  breath   zone color scaled by a sine, period ~4 s
+  off      zone black, brightness byte 0
+
+CLI: ambient.py [--config PATH] [--no-device] [--dry-run] [--seconds N]
+Exit codes follow arena_rgb.py: 0 ok, 1 device not found, 2 permission.
+"""
+
+import argparse
+import json
+import math
+import os
+import shutil
+import sys
+import time
+
+import arena_rgb
+from sampler import capture_ppm, parse_ppm, sample_pair
+
+CONFIG_PATH = os.path.expanduser("~/.config/arena-7-lighting/config.json")
+VALID_MODES = ("ambient", "static", "cycle", "breath", "off")
+CYCLE_PERIOD_S = 10.0
+BREATH_PERIOD_S = 4.0
+OFF_POLL_S = 1.0
+SKIP_LOG_INTERVAL_S = 5.0
+# LED output rate, fixed. Why: a hidraw write takes microseconds, while the
+# fps slider only gates the expensive screen capture; the lights must refresh
+# smoothly regardless of the capture rate, so colors are interpolated between
+# captures at this rate instead of stepping at cfg fps.
+OUTPUT_FPS = 60
+
+DEFAULT_COLOR = [128, 128, 128]
+WHITE_COLOR = [255, 255, 255]
+# brightness/smoothness are UI scales (0-100); the protocol wants 0-10 and an
+# EMA alpha. Mapping helpers are unit-tested, so keep them pure.
+# DEFAULT_CONFIG is the v1 shape gui.py (v1) imports and round-trips; keep it.
+DEFAULT_CONFIG = {
+    "mode": "ambient",
+    "zones": [True, True, True, True],  # left-base, left-rear, right-base, right-rear
+    "brightness": 80,                   # UI 0-100 -> protocol 8
+    "fps": 10,
+    "smoothness": 26,                   # UI -> EMA alpha ~0.30
+    "static_left": list(DEFAULT_COLOR),
+    "static_right": list(DEFAULT_COLOR),
+}
+DEFAULT_CONFIG_V2 = {
+    "version": 2,
+    "global": {"brightness": 80, "fps": 10, "smoothness": 26, "autostart": False},
+    "zones": [{"style": "ambient", "color": list(DEFAULT_COLOR), "hue_offset": 0}
+              for _ in range(4)],
+}
+
+
+def ui_brightness_to_protocol(b):
+    """UI brightness 0-100 -> protocol brightness 0-10."""
+    return max(0, min(10, int(round(b * 10 / 100))))
+
+
+def ui_smoothness_to_alpha(s):
+    """UI smoothness 0-100 -> EMA alpha, linear: 0 -> 0.05, 100 -> 1.0."""
+    return 0.05 + 0.95 * (max(0, min(100, s)) / 100.0)
+
+
+def hsv_to_rgb(h, s, v):
+    """Standard HSV -> RGB; h in degrees, s/v in 0..1. Stdlib only."""
+    h = h % 360.0
+    sector = int(h // 60) % 6
+    f = h / 60.0 - int(h // 60)
+    p = v * (1.0 - s)
+    q = v * (1.0 - f * s)
+    t = v * (1.0 - (1.0 - f) * s)
+    r, g, b = [
+        (v, t, p), (q, v, p), (p, v, t),
+        (p, q, v), (t, p, v), (v, p, q),
+    ][sector]
+    return tuple(int(round(255.0 * x)) for x in (r, g, b))
+
+
+def _clamp_int(value, lo, hi, default):
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_color(value, default):
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        try:
+            return [max(0, min(255, int(round(c)))) for c in value]
+        except (TypeError, ValueError):
+            pass
+    return list(default)
+
+
+def _zone(style, color=None, hue_offset=0):
+    return {"style": style,
+            "color": list(color if color is not None else DEFAULT_COLOR),
+            "hue_offset": hue_offset}
+
+
+def migrate_v1_to_v2(raw):
+    """v1 config dict -> v2 dict. Pure: raw is not mutated.
+
+    Mode fans out to per-zone styles; zones[i] == false wins over the mode
+    (that zone becomes off). brightness/fps/smoothness/autostart -> global.
+    """
+    mode = raw.get("mode") if raw.get("mode") in VALID_MODES else "ambient"
+    zones_on = raw.get("zones")
+    if not (isinstance(zones_on, list) and len(zones_on) == 4):
+        zones_on = [True] * 4
+    left = _clamp_color(raw.get("static_left"), DEFAULT_COLOR)
+    right = _clamp_color(raw.get("static_right"), DEFAULT_COLOR)
+    zones = []
+    for i in range(4):
+        if not zones_on[i]:
+            zones.append(_zone("off", [0, 0, 0]))
+        elif mode == "static":
+            zones.append(_zone("static", left if i < 2 else right))
+        elif mode == "cycle":
+            zones.append(_zone("cycle", WHITE_COLOR, 60 if i >= 2 else 0))
+        elif mode == "breath":
+            zones.append(_zone("breath", WHITE_COLOR))
+        elif mode == "off":
+            zones.append(_zone("off", [0, 0, 0]))
+        else:  # ambient
+            zones.append(_zone("ambient"))
+    return {
+        "version": 2,
+        "global": {
+            "brightness": _clamp_int(raw.get("brightness"), 0, 100,
+                                     DEFAULT_CONFIG_V2["global"]["brightness"]),
+            "fps": _clamp_int(raw.get("fps"), 1, 30,
+                              DEFAULT_CONFIG_V2["global"]["fps"]),
+            "smoothness": _clamp_int(raw.get("smoothness"), 0, 100,
+                                     DEFAULT_CONFIG_V2["global"]["smoothness"]),
+            "autostart": bool(raw.get("autostart", False)),
+        },
+        "zones": zones,
+    }
+
+
+def sanitize_v2(raw):
+    """Daemon view: accepts v1 (legacy) or v2 dicts; v1 is migrated first,
+    then per-zone defaults are filled (style ambient, gray, offset 0) and
+    every range clamped. Pure."""
+    if not isinstance(raw, dict):
+        raw = {}
+    if raw.get("version") != 2:
+        raw = migrate_v1_to_v2(raw)
+    g = raw.get("global")
+    if not isinstance(g, dict):
+        g = {}
+    zin = raw.get("zones")
+    zones = []
+    for i in range(4):
+        z = (zin[i] if isinstance(zin, list) and i < len(zin)
+             and isinstance(zin[i], dict) else {})
+        style = z.get("style")
+        zones.append({
+            "style": style if style in VALID_MODES else "ambient",
+            "color": _clamp_color(z.get("color"), DEFAULT_COLOR),
+            "hue_offset": _clamp_int(z.get("hue_offset"), 0, 359, 0),
+        })
+    return {
+        "version": 2,
+        "global": {
+            "brightness": _clamp_int(g.get("brightness"), 0, 100,
+                                     DEFAULT_CONFIG_V2["global"]["brightness"]),
+            "fps": _clamp_int(g.get("fps"), 1, 30,
+                              DEFAULT_CONFIG_V2["global"]["fps"]),
+            "smoothness": _clamp_int(g.get("smoothness"), 0, 100,
+                                     DEFAULT_CONFIG_V2["global"]["smoothness"]),
+            "autostart": bool(g.get("autostart", False)),
+        },
+        "zones": zones,
+    }
+
+
+def sanitize(raw):
+    """Legacy (v1) view for GUI v1: accepts v1 or v2 dicts, returns the flat
+    v1 shape gui.py consumes and round-trips. Per-zone styles collapse:
+    off zone -> false; one shared style -> that mode; mixed -> static."""
+    v2 = sanitize_v2(raw)
+    styles = [z["style"] for z in v2["zones"]]
+    mode = styles[0] if len(set(styles)) == 1 else "static"
+    left = (v2["zones"][0]["color"] if styles[0] == "static"
+            else list(DEFAULT_CONFIG["static_left"]))
+    right = (v2["zones"][2]["color"] if styles[2] == "static"
+             else list(DEFAULT_CONFIG["static_right"]))
+    return {
+        "mode": mode,
+        "zones": [s != "off" for s in styles],
+        "brightness": v2["global"]["brightness"],
+        "fps": v2["global"]["fps"],
+        "smoothness": v2["global"]["smoothness"],
+        "static_left": left,
+        "static_right": right,
+    }
+
+
+def load_config(path):
+    """Return (sanitized v2 cfg, mtime). Creates the dir and a default v2
+    file if missing. A v1 file is migrated in place: original bytes copied
+    to <path>.v1.bak (kept if one already exists), file rewritten as v2."""
+    directory = os.path.dirname(path)
+    if directory and not os.path.isdir(directory):
+        os.makedirs(directory, exist_ok=True)
+    if not os.path.exists(path):
+        with open(path, "w") as fh:
+            json.dump(DEFAULT_CONFIG_V2, fh, indent=2)
+            fh.write("\n")
+    raw = None
+    try:
+        with open(path) as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print("config unreadable (%s); using defaults" % exc, file=sys.stderr)
+    if isinstance(raw, dict) and raw.get("version") != 2:
+        v2 = migrate_v1_to_v2(raw)
+        try:
+            bak = path + ".v1.bak"
+            if not os.path.exists(bak):
+                shutil.copyfile(path, bak)
+            with open(path, "w") as fh:
+                json.dump(v2, fh, indent=2)
+                fh.write("\n")
+        except OSError as exc:
+            # Migration is best effort: an unwritable dir must not kill the
+            # daemon, the in-memory v2 cfg still drives the lights.
+            print("config migration not persisted (%s); using in-memory v2" % exc,
+                  file=sys.stderr)
+        raw = v2
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0.0
+    return sanitize_v2(raw), mtime
+
+
+def zone_effect_color(zone, now):
+    """Fresh per-output-tick color for static/cycle/breath (no lerp: these
+    are already smooth at OUTPUT_FPS). off -> black."""
+    style = zone["style"]
+    if style == "static":
+        return tuple(zone["color"])
+    if style == "cycle":
+        hue = (now * 360.0 / CYCLE_PERIOD_S + zone["hue_offset"]) % 360.0
+        return hsv_to_rgb(hue, 1.0, 1.0)
+    if style == "breath":
+        factor = 0.5 - 0.5 * math.cos(2.0 * math.pi * now / BREATH_PERIOD_S)
+        return tuple(int(round(c * factor)) for c in zone["color"])
+    return (0, 0, 0)
+
+
+def build_zones(cfg, now, ambient):
+    """Per-zone colors for one output tick. `ambient` = (left, right) colors
+    for the ambient sides (lerped between captures in the loop; raw sample
+    on dry-run). Ambient zones take their side color, off zones black."""
+    zones = []
+    for i, z in enumerate(cfg["zones"]):
+        style = z["style"]
+        if style == "ambient":
+            zones.append(ambient[i // 2])
+        elif style == "off":
+            zones.append((0, 0, 0))
+        else:
+            zones.append(zone_effect_color(z, now))
+    return zones
+
+
+def build_masked_frame(cfg, zones, brightness):
+    """Off-styled zones get the per-zone brightness byte 0 (color already
+    black); every other zone runs at the global brightness."""
+    frame = bytearray(arena_rgb.build_frame(zones, brightness))
+    for i, z in enumerate(cfg["zones"]):
+        if z["style"] == "off":
+            off = arena_rgb.ZONE_OFFSET + i * arena_rgb.ZONE_SIZE
+            frame[off + 5] = 0  # per-zone brightness byte
+    return bytes(frame)
+
+
+def summary_line(cfg, zones, brightness):
+    parts = []
+    for i, (z, c) in enumerate(zip(cfg["zones"], zones)):
+        label = z["style"]
+        if label == "cycle":
+            label += "+%d" % z["hue_offset"]
+        parts.append("z%d=%s(%d,%d,%d)" % (i, label, c[0], c[1], c[2]))
+    return "%s b=%d" % (" ".join(parts), brightness)
+
+
+def run_loop(args, cfg, mtime, state):
+    """Main loop; emits frames (print or hidraw) until --seconds elapses."""
+    deadline = None if args.seconds is None else time.monotonic() + args.seconds
+    fh = None
+    if not args.no_device:
+        path, name = arena_rgb.find_hidraw()
+        if path is None:
+            print("Arena 7 lighting interface not found (%s); check 'lsusb' / "
+                  "hidraw sysfs" % arena_rgb.VIDPID, file=sys.stderr)
+            return 1
+        try:
+            fh = open(path, "wb")
+        except PermissionError:
+            print("permission denied on %s: run with sudo, or install the "
+                  "udev rule (see README)" % path, file=sys.stderr)
+            return 2
+        print("using %s (%s)" % (path, name), file=sys.stderr)
+
+    def emit(frame, line):
+        if args.no_device:
+            print(line, flush=True)
+        else:
+            fh.write(frame)
+            # Flush every frame: hidraw writes are buffered (~8 KB), and 64-byte
+            # frames at the 60 Hz output rate would batch for seconds before
+            # reaching the device, which only reacts to complete reports (proved
+            # live: daemon ran minutes while the speakers kept the previous
+            # single-shot frame).
+            fh.flush()
+
+    next_output = time.monotonic()
+    next_capture = next_output  # capture schedule (only when a zone is ambient)
+    last_capture_time = 0.0
+    # Displayed color lerps from prev_target toward target between captures;
+    # black until the first successful capture (a failed one holds steady).
+    prev_target = [(0, 0, 0)] * 4
+    target = [(0, 0, 0)] * 4
+    off_sent = False
+    skip_count = 0
+    last_skip_log = 0.0
+    try:
+        while True:
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                break
+            try:
+                if os.path.getmtime(args.config) != mtime:
+                    cfg, mtime = load_config(args.config)
+                    off_sent = False
+            except OSError:
+                pass
+            if all(z["style"] == "off" for z in cfg["zones"]):
+                if not off_sent:
+                    frame = build_masked_frame(cfg, [(0, 0, 0)] * 4, 0)
+                    emit(frame, summary_line(cfg, [(0, 0, 0)] * 4, 0))
+                    off_sent = True
+                time.sleep(OFF_POLL_S)
+                continue
+            off_sent = False
+            if now < next_output:
+                time.sleep(next_output - now)
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    break
+            styles = [z["style"] for z in cfg["zones"]]
+            if "ambient" in styles:
+                if now >= next_capture:
+                    try:
+                        width, height, rgb = parse_ppm(capture_ppm())
+                        state["alpha"] = ui_smoothness_to_alpha(
+                            cfg["global"]["smoothness"])
+                        left, right = sample_pair(rgb, width, height, state)
+                        prev_target = target
+                        target = [left, left, right, right]
+                        last_capture_time = now
+                    except (RuntimeError, ValueError, OSError) as exc:
+                        # Keep prev_target/target: the displayed color holds
+                        # steady (t clamps to 1) instead of dying. Throttled:
+                        # a persistently failing capture (e.g. grim hanging)
+                        # would otherwise log every capture attempt.
+                        skip_count += 1
+                        ts = time.monotonic()
+                        if skip_count == 1 or ts - last_skip_log >= SKIP_LOG_INTERVAL_S:
+                            print("frame skipped (%d so far): %s" % (skip_count, exc),
+                                  file=sys.stderr)
+                            last_skip_log = ts
+                    next_capture += 1.0 / cfg["global"]["fps"]
+                    if next_capture < now:  # fell behind (slow capture): resync, no burst
+                        next_capture = now
+                t = max(0.0, min(1.0, (now - last_capture_time) * cfg["global"]["fps"]))
+                l, r = prev_target[0], target[0]
+                left = tuple(int(round(p + (n - p) * t)) for p, n in zip(l, r))
+                l, r = prev_target[2], target[2]
+                right = tuple(int(round(p + (n - p) * t)) for p, n in zip(l, r))
+                ambient = (left, right)
+            else:
+                ambient = ((0, 0, 0), (0, 0, 0))
+            zones = build_zones(cfg, now, ambient)
+            brightness = ui_brightness_to_protocol(cfg["global"]["brightness"])
+            frame = build_masked_frame(cfg, zones, brightness)
+            emit(frame, summary_line(cfg, zones, brightness))
+            next_output += 1.0 / OUTPUT_FPS
+            if next_output < now:
+                next_output = now
+    finally:
+        if fh is not None:
+            fh.close()
+    return 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="Arena 7 Lighting daemon")
+    parser.add_argument("--config", default=CONFIG_PATH, help="config JSON path")
+    parser.add_argument("--no-device", action="store_true",
+                        help="print one per-zone frame line per OUTPUT tick "
+                             "(~60/s) instead of opening the device")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print the first frame in hex and exit")
+    parser.add_argument("--seconds", type=float, default=None,
+                        help="exit after N seconds")
+    args = parser.parse_args(argv)
+
+    cfg, mtime = load_config(args.config)
+    state = {}
+
+    if args.dry_run:
+        try:
+            if any(z["style"] == "ambient" for z in cfg["zones"]):
+                width, height, rgb = parse_ppm(capture_ppm())
+                state["alpha"] = ui_smoothness_to_alpha(cfg["global"]["smoothness"])
+                left, right = sample_pair(rgb, width, height, state)
+                ambient = (left, right)
+            else:
+                ambient = ((0, 0, 0), (0, 0, 0))
+            zones = build_zones(cfg, time.monotonic(), ambient)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print("first frame failed: %s" % exc, file=sys.stderr)
+            return 1
+        brightness = ui_brightness_to_protocol(cfg["global"]["brightness"])
+        frame = build_masked_frame(cfg, zones, brightness)
+        arena_rgb.print_frame(frame, "dry-run")
+        return 0
+
+    try:
+        return run_loop(args, cfg, mtime, state)
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,14 @@
+[Unit]
+Description=Arena 7 Lighting daemon
+After=default.target
+
+[Service]
+Type=simple
+# __ARENA_DIR__ = absolute path of the arena-7-lighting folder in your checkout
+# (the install command in README.md substitutes it with sed).
+ExecStart=/usr/bin/python3 __ARENA_DIR__/ambient.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

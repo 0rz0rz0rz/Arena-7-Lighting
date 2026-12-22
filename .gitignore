@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+/.probes/
+/.bak/
+/PLAN.md
+/PLAN-notes.md
+/PLAN-inbox.md
+/dist/
+/appimage/cache/

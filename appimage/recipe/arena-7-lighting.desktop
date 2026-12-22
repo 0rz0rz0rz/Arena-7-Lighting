@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Arena 7 Lighting
+Comment=Ambient screen-mirroring lighting for the Arena 7 keyboard
+Exec=arena-7-lighting
+Icon=arena-7-lighting
+Terminal=false
+Categories=Graphics;Utility;
+StartupNotify=true

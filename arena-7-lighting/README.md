@@ -1,0 +1,100 @@
+# Arena 7 Lighting
+
+## What this is
+
+This makes your SteelSeries Arena 7 speakers mirror your screen: the average
+color of the outer left third of your display lights the two left zones, the
+outer right third lights the two right zones (the middle third is ignored).
+On a very dark third the lights show that third's most prominent vivid color
+instead — a small bright window glows, a truly black region stays dark.
+
+Each of the four zones (left base, left rear, right base, right rear) gets
+its own style and color: **Ambient** (screen mirror), **Static color**,
+**Color cycle**, **Breathing**, or **Off**. The control window (GUI) also
+holds the global brightness, the capture-rate and smoothness sliders, saved
+presets, the autostart switch, and the start/stop buttons. After the
+one-time setup below, everything runs as your normal user; no sudo needed
+day to day.
+
+Two other ways to run the same lighting: a Noctalia panel + bar widget
+([plugin README](../noctalia-plugin/arena-7-lighting/README.md)) and a
+standalone AppImage ([root README](../README.md)).
+
+## One-time setup
+
+Run these once, in order. The paths contain spaces, so keep the quotes exactly
+as shown.
+
+### (a) Let your user talk to the speakers (needs sudo)
+
+Copy-paste this whole line **from the project folder**, then unplug the speakers' USB cable and plug it
+back in:
+
+```
+sudo cp arena-7-lighting/99-arena-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
+```
+
+### (b) Install the autostart service
+
+```
+mkdir -p ~/.config/systemd/user && sed "s|__ARENA_DIR__|$PWD/arena-7-lighting|" arena-7-lighting/arena-7-lighting.service > ~/.config/systemd/user/arena-7-lighting.service && systemctl --user daemon-reload && systemctl --user enable arena-7-lighting.service
+```
+
+After this, the lights start automatically at every login. To start them
+right now, press **Start** in the GUI (step c).
+
+### (c) Open the control window
+
+Pick **Arena 7 Lighting** in your app menu, or run:
+
+```
+python3 arena-7-lighting/gui.py
+```
+
+The command `arena-gui` does the same thing. It lives in `~/.local/bin`
+(if you installed the wrapper from the project folder).
+
+## Daily use
+
+Open the GUI from step (c). What it does:
+
+- **Quick buttons** — All Ambient, All Cycle, All Off set every zone at once.
+- **Zone cards** (left base, left rear, right base, right rear) — pick the
+  style for each zone: Ambient (mirror the screen), Static color (the color
+  you choose with the color button), Color cycle (a hue that rotates, with a
+  hue-offset slider), Breathing, or Off.
+- **Brightness** — one slider for all zones.
+- **Update rate (CPU)** — how often the screen is captured; lower = less
+  CPU. The lights themselves refresh at 60 Hz with colors interpolated
+  between captures, so they stay smooth even at a low update rate.
+- **Smoothness** — low = slow, gentle color changes, high = fast.
+- **Start on login (autostart)** — checkbox; turns the service on/off for
+  every login.
+- **Start** / **Stop** — start or stop the background daemon right now.
+- The bottom line shows whether the daemon is running.
+- **Presets** — type a name and press **Save** to store the whole setup;
+  pick a name and press **Load** to restore it; **Delete** removes it.
+
+Every change reaches the lights within about a second — no restart needed.
+
+## Where your settings live
+
+- Settings: `~/.config/arena-7-lighting/config.json` (version 2). An old-format
+  file migrates automatically the next time the lights run or the GUI saves a
+  change; your old setup is kept as `config.json.v1.bak`.
+- Presets: `~/.config/arena-7-lighting/presets.json` — only the GUI reads and
+  writes it; the daemon ignores it.
+
+## Troubleshooting
+
+- **"permission denied on /dev/hidraw..."** — the rule from setup step (a) is
+  missing. Run the step (a) command again, then unplug and replug the USB.
+- **"device not found"** — run `lsusb` and look for a line containing
+  `1038:1a00`. If it is not there, unplug and replug the speakers' USB cable.
+- **The service won't start** — check its state with
+  `systemctl --user status arena-7-lighting.service` and the last log lines with
+  `journalctl --user -u arena-7-lighting.service -n 20`.
+- **The settings look different after the update** — they migrated
+  automatically; `config.json.v1.bak` is your old setup.
+- **The GUI says the daemon is stopped** — press **Start**, or run
+  `systemctl --user start arena-7-lighting.service`.

@@ -1,0 +1,12 @@
+# AGENTS.md
+- hidraw: flush after every 64-byte frame write — Python buffers ~8 KB, device never sees frames otherwise.
+- grim can hang inside systemd services; keep sampler's 2 s capture timeout (kill+reap), never remove it.
+- udev: TAG+=uaccess alone did NOT grant hidraw access here; GROUP="input" MODE="0660" rule is what works.
+- Headless GUI checks: QT_QPA_PLATFORM=offscreen + QWidget.grab() → PNG; no window on user's desktop.
+- Config v1→v2 migration keeps old file as config.json.v1.bak (never overwritten).
+- After editing ambient.py/gui.py, restart arena-7-lighting.service — old code stays in memory until then.
+- Smoke-test the device with continuous writes (~10 s) before building on single-write probes: one write flushes at exit, a daemon stream does not.
+- `noctalia msg` splits args on whitespace: path sources with spaces truncate; edit `[[plugins.source]]` in ~/.local/state/noctalia/settings.toml instead (cp -p backup to .bak/ first, then `noctalia msg config-reload`).
+- Noctalia panel shows a "Loading…" shell ~1.5-2 s after panel-toggle; wait before grim for a content screenshot.
+- ambient.py config hot-reload is silent (no journal line); prove it via config mtime+content with the service PID unchanged.
+- AppImage GUI check: `QT_QPA_PLATFORM=offscreen ./dist/*.AppImage --selftest` prints the PNG path; a "propagateSizeHints()" stderr warning is benign.

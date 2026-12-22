@@ -1,0 +1,4 @@
+# Bundled into the AppImage by the base image's pip at build time (wheels only:
+# PIP_NO_INDEX=1 + PIP_FIND_LINKS in build-appimage.sh). Pinned versions and
+# sha256 hashes for the fetch step: requirements.lock.
+PySide6-Essentials==6.12.1

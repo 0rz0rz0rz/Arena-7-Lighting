@@ -1,0 +1,23 @@
+id = "0rz0rz0rz/arena-7-lighting"
+name = "Arena 7 Lighting"
+version = "0.1.0"
+plugin_api = 43
+author = "0rz0rz0rz"
+license = "MIT"
+icon = "lightbulb"
+description = "Control the Arena 7 speaker lighting: per-zone styles and colors, global brightness, presets and the ambient service."
+# Every command the plugin runs (community rule): the helper is python3; the daemon is managed via systemctl.
+dependencies = ["python3", "systemctl"]
+tags = ["lighting", "rgb", "speaker", "panel", "bar", "utility"]
+
+[[widget]]
+id = "bar"
+entry = "bar.luau"
+
+[[panel]]
+id = "main"
+entry = "panel.luau"
+width = 460
+height = 640
+placement = "floating"
+position = "center"
