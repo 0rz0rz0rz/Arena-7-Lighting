@@ -4,7 +4,9 @@
 - udev: TAG+=uaccess alone did NOT grant hidraw access here; GROUP="input" MODE="0660" rule is what works.
 - Headless GUI checks: QT_QPA_PLATFORM=offscreen + QWidget.grab() → PNG; no window on user's desktop.
 - Config v1→v2 migration keeps old file as config.json.v1.bak (never overwritten).
-- After editing ambient.py, restart arena-7-lighting.service — old code stays in memory until then.
+- After editing ambient.py or sampler.py, restart arena-7-lighting.service — the daemon imports both; old code stays in memory until then.
+- 20% strip median: np.median ~13 ms/strip vs 256-bin histogram ~2.5 ms (measured 2026-12-22); keep the histogram (20 ms budget).
+- User rule 2026-12-22: ambient color = per-channel median of the outer 20% strips; a brightest-color fallback must not come back.
 - Smoke-test the device with continuous writes (~10 s) before building on single-write probes: one write flushes at exit, a daemon stream does not.
 - `noctalia msg` splits args on whitespace: path sources with spaces truncate; edit `[[plugins.source]]` in ~/.local/state/noctalia/settings.toml instead (cp -p backup to .bak/ first, then `noctalia msg config-reload`).
 - Noctalia panel shows a "Loading…" shell ~1.5-2 s after panel-toggle; wait before grim for a content screenshot.

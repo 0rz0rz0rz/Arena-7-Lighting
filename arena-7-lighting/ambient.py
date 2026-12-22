@@ -23,8 +23,8 @@ Normalized views, both accepting v1 and v2 dicts: sanitize_v2() (daemon,
 per-zone defaults filled) and sanitize() (flat v1 view for GUI v1).
 
 Per-zone styles:
-  ambient  outer-left/right third means -> zones 0,1 / 2,3, interpolated
-           between captures at OUTPUT_FPS (grim capture)
+  ambient  outer-left/right 20% strips, per-channel medians -> zones 0,1 /
+           2,3, interpolated between captures at OUTPUT_FPS (grim capture)
   static   constant zone color
   cycle    hue rotates 360 deg over ~10 s, shifted by the zone hue_offset
   breath   zone color scaled by a sine, period ~4 s
