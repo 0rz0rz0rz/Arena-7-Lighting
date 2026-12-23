@@ -1,14 +1,12 @@
 # Arena 7 Lighting
 
 SteelSeries Arena 7 speaker lighting for Linux. The speakers mirror your
-screen — each side samples the matching 20% strip of the display, weighted
-toward its screen edge — or run per-zone styles (Static color, Color cycle,
-Breathing, Off) on the four zones: left base, left rear, right base, right
-rear. Black video borders do not switch the light off: when the columns at
-the screen edge are dark and the rest of the strip is clearly brighter,
-sampling starts at the first run of consecutive bright columns wide enough to
-be content instead — a thin bright line at the edge (a window accent) does not
-count — so letterboxed videos still light up (a genuinely dark room still stays dark). Everything is driven by one config file
+screen — each side samples the matching half of the display, weighted from
+the screen center toward a peak 10% in from the edge — or run per-zone styles
+(Static color, Color cycle, Breathing, Off) on the four zones: left base,
+left rear, right base, right rear. There is no black-bar or border recognition;
+a dim non-black scene is lifted to a minimum glow, while pure black stays
+black. Everything is driven by one config file
 (`~/.config/arena-7-lighting/config.json`); the daemon hot-reloads it, so
 changes from any control surface below reach the lights within about a second.
 

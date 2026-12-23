@@ -6,9 +6,8 @@
 - Config v1→v2 migration keeps old file as config.json.v1.bak (never overwritten).
 - After editing ambient.py or sampler.py, restart arena-7-lighting.service — the daemon imports both; old code stays in memory until then.
 - Stale-daemon check: from arena-7-lighting/, `stat -c '%y' ambient.py sampler.py` vs `systemctl --user show arena-7-lighting.service -p ExecMainStartTimestamp` — start older than either mtime means pre-edit code is live (missed twice on 2026-12-22).
-- 20% strip median: np.median ~13 ms/strip vs 256-bin histogram ~2.5 ms (measured 2026-12-22); keep the histogram (20 ms budget).
-- User rule 2026-12-22 (updated): ambient color = per-channel edge-weighted median of the outer 20% strips (weight 1 at the screen edge, 0 at the strip's inner edge); a brightest-color fallback must not come back.
-- sampler.py is border-aware: dim edge columns (luma < BORDER_LUMA=64) are skipped when >= BORDER_MIN_BRIGHT_FRAC (25%) of the strip's columns are bright; the weighted-median window then starts at the first run of >= BORDER_MIN_RUN (8) consecutive bright columns, not the first bright one: thin bright slivers at the edge (2 px UI accent line) halt a first-bright-column rule (selftest cases 8-11).
+- 50/50 sampler: each half uses weights 0.1 at screen center -> 1.0 at 10% in from the edge -> 0.1 at the edge; no bar/border recognition; the non-black glow floor is unconditional.
+- ROW_STRIDE=4 in the numpy histogram pass: stride-1 measured 68 ms at 2560x1440; stride 4 measured 13.5 ms (2026-12-23, loadavg ~10); keep the 20 ms budget.
 - Smoke-test the device with continuous writes (~10 s) before building on single-write probes: one write flushes at exit, a daemon stream does not.
 - `noctalia msg` splits args on whitespace: path sources with spaces truncate; edit `[[plugins.source]]` in ~/.local/state/noctalia/settings.toml instead (cp -p backup to .bak/ first, then `noctalia msg config-reload`).
 - Noctalia panel shows a "Loading…" shell ~1.5-2 s after panel-toggle; wait before grim for a content screenshot.
