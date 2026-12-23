@@ -8,6 +8,7 @@
 - Stale-daemon check: from arena-7-lighting/, `stat -c '%y' ambient.py sampler.py` vs `systemctl --user show arena-7-lighting.service -p ExecMainStartTimestamp` — start older than either mtime means pre-edit code is live (missed twice on 2026-12-22).
 - 20% strip median: np.median ~13 ms/strip vs 256-bin histogram ~2.5 ms (measured 2026-12-22); keep the histogram (20 ms budget).
 - User rule 2026-12-22 (updated): ambient color = per-channel edge-weighted median of the outer 20% strips (weight 1 at the screen edge, 0 at the strip's inner edge); a brightest-color fallback must not come back.
+- sampler.py is border-aware: dim edge columns (luma < BORDER_LUMA=64) are skipped when >= BORDER_MIN_BRIGHT_FRAC (25%) of the strip's columns are bright; the weighted-median window then starts at the first run of >= BORDER_MIN_RUN (8) consecutive bright columns, not the first bright one: thin bright slivers at the edge (2 px UI accent line) halt a first-bright-column rule (selftest cases 8-11).
 - Smoke-test the device with continuous writes (~10 s) before building on single-write probes: one write flushes at exit, a daemon stream does not.
 - `noctalia msg` splits args on whitespace: path sources with spaces truncate; edit `[[plugins.source]]` in ~/.local/state/noctalia/settings.toml instead (cp -p backup to .bak/ first, then `noctalia msg config-reload`).
 - Noctalia panel shows a "Loading…" shell ~1.5-2 s after panel-toggle; wait before grim for a content screenshot.
@@ -19,5 +20,6 @@
 - AppImage child probe: run with the bundled `opt/python3.12/bin/python3.12`; `usr/bin/python3.12` is a bash wrapper (child cmdline starts `/bin/bash`), so argv checks fail.
 - Standalone app = vendored Umbriel-Settings host (`arena-7-lighting/host/`, web renderer verbatim); UI stays `noctalia-plugin/arena-7-lighting/panel.luau` run as the app entry.
 - AppImage bundle: helper sits in `ui_shared/`, `ambient.py` in `arena-7-lighting/` — load_core walks up; entrypoint also exports ARENA_CORE_DIR as fallback.
+- build-appimage.sh copies sampler.py into the bundle: after a sampler.py edit the AppImage keeps the old sampler until rebuilt (bash appimage/build-appimage.sh).
 - Offscreen WebEngine checks: import app_window before QApplication; teardown pools.shutdown → deleteLater → sendPostedEvents(DeferredDelete) or QtWebEngine crashes at exit.
 - Background subagent running: reply with plain text only — no tool calls, not even a no-op `execute`. The background-result message wakes the session on its own.
