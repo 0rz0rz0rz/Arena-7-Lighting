@@ -80,7 +80,7 @@ noctalia msg panel-toggle 0rz0rz0rz/arena-7-lighting:main
 
 ## (c) Standalone AppImage
 
-For people without Noctalia: `dist/Arena-7-Lighting-0.1.0-x86_64.AppImage`
+For people without Noctalia: `dist/Arena-7-Lighting-0.2.0-x86_64.AppImage`
 bundles the control window (WebEngine + shared UI) and the daemon. Rebuild it with:
 
 ```

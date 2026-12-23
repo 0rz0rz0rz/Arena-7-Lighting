@@ -17,7 +17,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # No __version__ in the project; bump here for each release.
-version="0.1.0"
+version="0.2.0"
 arch="$(uname -m)"
 
 "$here/fetch-pinned.sh" "$work" "$arch"
