@@ -5,8 +5,9 @@ screen — each side samples the matching half of the display, weighted from
 the screen center toward a peak 10% in from the edge — or run per-zone styles
 (Static color, Color cycle, Breathing, Off) on the four zones: left base,
 left rear, right base, right rear. There is no black-bar or border recognition;
-a dim non-black scene is lifted to a minimum glow, while pure black stays
-black. Everything is driven by one config file
+a dim non-black scene is lifted to a minimum glow, and even pure black keeps
+lit zones glowing dim neutral grey (only zones set to Off stay dark).
+Everything is driven by one config file
 (`~/.config/arena-7-lighting/config.json`); the daemon hot-reloads it, so
 changes from any control surface below reach the lights within about a second.
 
@@ -103,8 +104,9 @@ python3 tests/run.py
 ```
 
 Covers the control window render (offscreen WebEngine: labels, zero Lua/console
-errors), the helper `run()` file contract, theme resolution from a fixture
-color scheme, and child-mode start/stop/status. Everything is sandboxed: the
+errors), the daemon's write-only-on-change and reconnect behaviour, the 15%
+brightness floor, the helper `run()` file contract, theme resolution from a
+fixture color scheme, and child-mode start/stop/status. Everything is sandboxed: the
 real daemon, config and presets are never touched. Needs `python3`, PySide6
 (with WebEngine) and `lupa`.
 

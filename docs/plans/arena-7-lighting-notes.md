@@ -70,3 +70,86 @@
 - Step 18a: README.md rewritten to match v2 — per-zone styles (ambient/static/cycle/breath/off + color + hue offset), quick buttons, presets Save/Load/Delete, 60 Hz note on the CPU-rate slider, config v2 + config.json.v1.bak migration, presets.json, arena-gui launcher, 2 new troubleshooting entries. Setup (a)/(b) lines kept verbatim (paths/unit verified against files).
 - Step 18a checks: (b) safe part (mkdir+cp+daemon-reload) rc 0; is-enabled/is-active read-only = enabled/active, NOT re-enabled per instruction; gui.py + arena-gui offscreen timeout rc 124 stderr 0 B; lsusb shows 1038:1a00; status/journalctl/start-on-active rc 0; grep -inE 'arena-ambient|new workflow|half' zero hits; all referenced paths exist. udev sudo line NOT rerun (rule already at /etc/udev/rules.d/99-arena-rgb.rules).
 - Step 18a observation: service restarted 02:41:51 before my checks (not me — ASSUMED main session); daemon may already run current code. Remaining in 18: tester pass, housekeeping (archive, AGENTS.md lesson, processes stopped).
+
+## 2026-12-23 — USB-drop hardening + 30% brightness floor (finished)
+
+
+## Decisions
+
+- Base: 38829e1 (starting commit, `git rev-parse HEAD`); the housekeeper diffs against it.
+- Diagnosis (2026-12-23): the speaker's own USB link resets — `usb 3-2: USB disconnect` at 19:54:58 and 20:20:12, re-enumerates ~3 s later as a new full-speed device; no xhci/over-current errors; device is self-powered (AC). At the second drop the agent was idle (Fire TV session idle 20:19:58→20:21:51; first drop coincided with an unrelated Gradle build in SmartTV-Apps). Audio was playing through the card at both drops (pipewire `front:2p` errors). The lighting daemon is the only writer to /dev/hidraw1 (fuser), streaming 64-byte frames at OUTPUT_FPS=60 even when the frame is unchanged. User chose daemon hardening via the question tool.
+- Decision: one implementer runs steps 1+2 (same file area, sequential); step 4 (service restart + live verify) is main's (step renumbered when the 30%-floor request arrived).
+- Decision: after a reconnect the daemon force-resends the current frame even if identical — the reset speaker lost its LED state.
+- Decision: with no --seconds deadline the daemon waits for the device (1 s poll) instead of exiting; startup exit codes 1 (not found) / 2 (permission) unchanged; --no-device output unchanged.
+- Decision: tests never touch the real device, real config, or the running service — temp dirs + mocks only.
+- Decision: the AppImage bundle carries a copy of ambient.py (build-appimage.sh L40) and stays stale until rebuilt — tell the user in the final report; rebuild only if asked.
+- User follow-up (2026-12-23, verbatim): "okay, also make it so the lights never turn off completely, even when there is only black screen. the flashing on and of is anoying. keep them alway at min 30% ti begin with and see how it goes"
+- Decision (floor): every zone that is not style "off" keeps final color brightness >= 30% of full scale in the emitted frame (max channel >= ceil(0.30*255)); lifting scales channels proportionally (hue kept); pure-black color (black screen) falls back to the zone's configured color (with hue_offset as the normal path) at the floor; floor wins over a low global brightness setting; style "off" zones stay dark; all-zones-off sleep path unchanged; same math feeds --no-device lines (format unchanged) and must not break skip-identical or the reconnect resend.
+- Decision (assumption, stated to the user, no objection yet): zones explicitly set "off" in the app stay off — the floor covers lit zones. Undo: flip the floor condition + tests if the user objects.
+- Step 1+2 evidence (implementer report, counts as checked): tests/test_ambient_daemon.py 7/7 OK (2.1 s); tests/run.py 18 passed/0 failed/0 skipped; ambient.py +73/-12 (RECONNECT_POLL_S, identical-frame cache, reconnect wait+resend, deadline-aware, guarded close). Step-1 red confirmed: static scene wrote 1920 B (30 frames) not 64; loss tests died on OSError(19). Implementer ASSUMED: reconnect test uses a cycle config (a static frame would be skipped before the failure); extra test asserts identical resend after ENODEV. Service still runs OLD code until step 4.
+- Step 3 evidence (implementer report, counts as checked): floor = MIN_BRIGHTNESS_FRACTION 0.30, pure helpers floor_color/zone_fallback_color at the one chokepoint build_zones (feeds device frame, --no-device and dry-run; off + all-zones-off sleep paths untouched); 5 floor tests added. Red: black ambient (0,0,0) < 77, dim (10,20,30) max 30 < 77, mixed-config lit zones 0 < 77; bright-untouched guard + 7 old tests passed. Green: 12/12 (2.6 s); suite 23 passed/0 failed/0 skipped. --dry-run smoke: dim zone 1a 33 4d (26,51,77), off zone 00 00 00 + brightness byte 0, bright zone c8 64 32 untouched. Implementer ASSUMED: fallback = zone color with hue_offset rotated into the hue; a breath zone rounding to exact black near its trough shows the configured color — current config is 4 ambient zones, so not live.
+- Decision: tester pass skipped — 2 changed files (ambient.py, tests/test_ambient_daemon.py); every Done-when point is proven by a step check except the real-world watch (Waiting line).
+- Step 4 evidence (main's check, 21:12): `systemctl --user restart arena-7-lighting.service` → active/running, NRestarts=0, PID 1938420, ExecMainStartTimestamp 21:12:05 newer than ambient.py mtime 21:10:33 and sampler.py 15:45:47 (stale-daemon check passed); journal shows "using /dev/hidraw1 (hidraw1)", no crash/restart lines in 65 s; kernel USB log clean since the restart. Skip-identical + floor on the real device/screen: UNVERIFIED until the user watches (Waiting line).
+
+## Problems
+
+- (none yet)
+
+## Ideas
+
+- If drops continue after hardening: lower OUTPUT_FPS 60→30, or move to a rear USB port / different cable (hardware side).
+
+## Code map
+
+1. Daemon loop: `arena-7-lighting/ambient.py` — run_loop() ~L322, emit() ~L339, OUTPUT_FPS=60 L59, OFF_POLL_S L53.
+2. Device discovery: `arena-7-lighting/arena_rgb.py` — find_hidraw() (sysfs scan, usage page 0xFFC0), build_frame() (REPORT_ID 0x06, 64 B).
+3. Tests: `tests/run.py` discovers test_*.py (QT offscreen); `tests/host_support.py` sandbox helpers.
+4. Service: `~/.config/systemd/user/arena-7-lighting.service` (Restart=on-failure, RestartSec=2) runs ambient.py from the project dir.
+## 2026-12-23 — floor 30% -> 15%, black-screen glow at the floor (finished)
+
+
+## Decisions
+
+- Base: 38829e1 (still HEAD; the hardening job's changes are uncommitted in the tree — this tweak sits on top). Archived hardening plan: docs/plans/arena-7-lighting-daemon-hardening-brightness-floor-FINISHED.md.
+- Reading of the note: the first sentence is the user observing the black-screen glow (the zone "color" field — what the UI color picker sets); the ask is a dimmer floor (15%), not removing the glow. Undo: if they meant "no glow in that color", change floor_color's fallback.
+- Decision: MIN_BRIGHTNESS_FRACTION 0.30 -> 0.15 (floor = ceil(0.15*255) = 39).
+- Decision: the pure-black fallback lands at exactly the floor — the configured color (hue_offset rotated in) scaled so max channel == 39 (bright colors come down, dim ones lift). Why: with a plain constant change, a black-screen glow would stay at the configured color's full brightness whenever that is >= the floor — no visible change — and the user asked for a visibly dimmer glow. Non-black colors keep the lift-only floor (never dimmed).
+- Decision: sweep "30%" mentions in code + READMEs; docs/plans archives stay as history.
+- Decision: tester pass skipped when <=3 files and step checks prove every point (same as the hardening job).
+
+## Problems
+
+- (none yet)
+
+## Evidence
+
+- Step 1 (implementer report, counts as checked): ambient.py MIN_BRIGHTNESS_FRACTION 0.30->0.15 (floor 39); floor_color pure-black path now scales the configured color (hue_offset rotated in) to exactly the floor — bright comes down, dim lifts; non-black stays lift-only; docstring/comment updated. tests/test_ambient_daemon.py: expectations 39, new bright case (249,0,255)->(38,0,39). README.md test line 30%->15%. Red: 3 fails for the right reason (dim gave (26,51,77) not (13,26,39); bright stayed full (249,0,255)), other 10 passed. Green: 13/13 (2.6 s); suite 24 passed/0 failed/0 skipped. Smoke (function level, temp config mirroring live, no device/grim): black input -> all zones (38,0,39), max 39. Sweep: 5 floor-related mentions changed; left sampler.py "30% of rows" (sampler selftest fraction), ambient.py "EMA alpha ~0.30" (smoothness), docs/plans (history), PLAN files (main); README "dim/minimum glow" lines carry no number. ASSUMED: smoke at function level only — a real --dry-run would capture the live screen (not black, out of sandbox). Service on OLD code until step 2.
+
+- Step 2 (main's check, 21:30): `systemctl --user restart arena-7-lighting.service` -> active/running, NRestarts=0, PID 1971731, ExecMainStartTimestamp 21:30:51 newer than ambient.py mtime 21:28:11 and sampler.py 15:45:47 (stale-daemon check passed); journal "using /dev/hidraw1 (hidraw1)", no crash lines in 65 s; kernel USB log clean since the restart. The 15% glow itself: user's eyes (Waiting line).
+
+## Ideas
+
+- (none new; the hardware-suspect line for the USB drops stands in docs/plans/arena-7-lighting-notes.md)
+## 2026-12-23 — neutral floor glow, no selected color on black (finished)
+
+
+## Decisions
+
+- Base: 38829e1 (still HEAD; tree carries the uncommitted hardening + 15% tweak). Archived plans: docs/plans/arena-7-lighting-daemon-hardening-brightness-floor-FINISHED.md, docs/plans/arena-7-lighting-floor-15pct-FINISHED.md.
+- Reading of the note: on a dark letterboxed video the weighted-median sample of the screen halves is pure black, so the floor's configured-color fallback lit the selected magenta; the user calls that annoying -> the black-path glow must be neutral (white-grey at the floor), not the selected color. The selected color stays for the styles that use it (static/cycle/breath). Undo: restore the configured-color fallback in floor_color if they change their mind.
+- Decision: floor stays 15% (39); only the black-path color changes to (39,39,39). zone_fallback_color and the colorsys import dropped if grep shows no other user.
+- Decision: tester pass skipped when <=3 files and step checks prove every point (same as prior jobs).
+
+## Problems
+
+- (none yet)
+
+## Evidence
+
+- Step 1 (implementer report, counts as checked): floor_color black path -> neutral (39,39,39), zone param dropped; zone_fallback_color deleted (grep: no other caller); colorsys import dropped (cycle path uses ambient's own hsv_to_rgb); module docstring updated; two black test cases renamed, expect (39,39,39) regardless of configured color; root + arena README glow lines "in their zone color" -> "dim neutral grey". Red: 2 fails for the right reason (dim-configured black gave (13,26,39); magenta-configured gave (38,0,39) vs expected (39,39,39)), other 11 passed. Green: 13/13 (2.6 s); suite 24 passed/0 failed/0 skipped. Smoke (function level, temp config 249,0,255): black -> (39,39,39); dark non-black (5,0,6) -> (32,0,39) — mirror hues still lift, only pure black goes neutral. Sweep: 4 spots changed; left sampler.py:194 "peak-zone color" (weighting doc), ambient.py:5/29/31/313 (style/pipeline descriptions — static/breath still use the configured color), docs/plans (history), PLAN files (main). ASSUMED: breath-trough pure black also goes neutral now (same floor_color path) — consistent with "no selected color on black". Service on OLD code until step 2.
+
+- Step 2 (main's check, 21:39): `systemctl --user restart arena-7-lighting.service` -> active/running, NRestarts=0, PID 1987031, ExecMainStartTimestamp 21:39:40 newer than ambient.py mtime 21:37:59 and sampler.py 15:45:47 (stale-daemon check passed); journal "using /dev/hidraw1 (hidraw1)", no crash lines in 65 s; kernel USB log clean since the restart. The neutral glow on the real dark-video scene: user's eyes (Waiting line).
+
+## Ideas
+
+- (none new)

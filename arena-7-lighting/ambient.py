@@ -31,6 +31,10 @@ Per-zone styles:
   breath   zone color scaled by a sine, period ~4 s
   off      zone black, brightness byte 0
 
+Lit zones never emit below MIN_BRIGHTNESS_FRACTION (15%) of full scale: a
+black color (black screen, dark video, breath trough) glows neutral grey at
+the floor, so the lights keep a dim neutral glow instead of going fully off.
+
 CLI: ambient.py [--config PATH] [--no-device] [--dry-run] [--seconds N]
 Exit codes follow arena_rgb.py: 0 ok, 1 device not found, 2 permission.
 """
@@ -51,6 +55,9 @@ VALID_MODES = ("ambient", "static", "cycle", "breath", "off")
 CYCLE_PERIOD_S = 10.0
 BREATH_PERIOD_S = 4.0
 OFF_POLL_S = 1.0
+# How often to look for the device again after a link loss: the speaker's
+# own USB link resets under load and re-enumerates a few seconds later.
+RECONNECT_POLL_S = 1.0
 SKIP_LOG_INTERVAL_S = 5.0
 # LED output rate, fixed. Why: a hidraw write takes microseconds, while the
 # fps slider only gates the expensive screen capture; the lights must refresh
@@ -60,6 +67,11 @@ OUTPUT_FPS = 60
 
 DEFAULT_COLOR = [128, 128, 128]
 WHITE_COLOR = [255, 255, 255]
+# Lit zones never emit darker than this fraction of full scale (max color
+# channel): the user wants the lights to keep glowing even on a black
+# screen ("never turn off completely"), and the black-screen glow lands
+# AT this floor. ceil(0.15 * 255) = 39.
+MIN_BRIGHTNESS_FRACTION = 0.15
 # brightness/smoothness are UI scales (0-100); the protocol wants 0-10 and an
 # EMA alpha. Mapping helpers are unit-tested, so keep them pure.
 # DEFAULT_CONFIG is the v1 shape gui.py (v1) imports and round-trips; keep it.
@@ -281,19 +293,37 @@ def zone_effect_color(zone, now):
     return (0, 0, 0)
 
 
+def floor_color(color):
+    """Keep a lit zone's final color at/above the brightness floor: a color
+    below the floor is scaled up proportionally (hue kept) and a color at/
+    above is never dimmed. Pure black has no direction: it glows NEUTRAL at
+    the floor (grey), whatever the zone's configured color — a dark video
+    must not light the speakers in the selected color."""
+    floor = math.ceil(MIN_BRIGHTNESS_FRACTION * 255)
+    if color == (0, 0, 0):
+        return (floor, floor, floor)
+    top = max(color)
+    if top >= floor:
+        return tuple(color)  # lift-only: never dim a non-black color
+    scale = floor / top
+    return tuple(int(round(c * scale)) for c in color)
+
+
 def build_zones(cfg, now, ambient):
     """Per-zone colors for one output tick. `ambient` = (left, right) colors
     for the ambient sides (lerped between captures in the loop; raw sample
-    on dry-run). Ambient zones take their side color, off zones black."""
+    on dry-run). Ambient zones take their side color, off zones black. Lit
+    zones pass through the brightness floor (floor_color) — the one
+    chokepoint feeding both the device frame and the --no-device lines."""
     zones = []
     for i, z in enumerate(cfg["zones"]):
         style = z["style"]
         if style == "ambient":
-            zones.append(ambient[i // 2])
+            zones.append(floor_color(ambient[i // 2]))
         elif style == "off":
             zones.append((0, 0, 0))
         else:
-            zones.append(zone_effect_color(z, now))
+            zones.append(floor_color(zone_effect_color(z, now)))
     return zones
 
 
@@ -319,7 +349,9 @@ def summary_line(cfg, zones, brightness):
 
 
 def run_loop(args, cfg, mtime, state):
-    """Main loop; emits frames (print or hidraw) until --seconds elapses."""
+    """Main loop; emits frames (print or hidraw) until --seconds elapses.
+    On device loss it waits for the device and resends instead of crashing;
+    a --seconds deadline still stops the wait cleanly (rc 0)."""
     deadline = None if args.seconds is None else time.monotonic() + args.seconds
     fh = None
     if not args.no_device:
@@ -336,17 +368,68 @@ def run_loop(args, cfg, mtime, state):
             return 2
         print("using %s (%s)" % (path, name), file=sys.stderr)
 
+    # Last successfully written frame. A static scene never changes, so
+    # identical frames are skipped instead of streamed at 60 Hz: the
+    # constant firehose is what keeps resetting the speaker's USB link.
+    last_frame = None
+
+    def wait_for_device():
+        """Poll until the device reappears; returns the new handle, or None
+        if the deadline passes first (caller then exits cleanly)."""
+        while True:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+            path, name = arena_rgb.find_hidraw()
+            if path is not None:
+                try:
+                    new_fh = open(path, "wb")
+                except PermissionError:
+                    print("permission denied on %s: run with sudo, or install the "
+                          "udev rule (see README)" % path, file=sys.stderr)
+                    return None
+                print("Arena 7 link restored: %s (%s)" % (path, name),
+                      file=sys.stderr)
+                return new_fh
+            time.sleep(min(RECONNECT_POLL_S, remaining)
+                       if deadline is not None else RECONNECT_POLL_S)
+
     def emit(frame, line):
+        """Returns False when the loop must stop (deadline passed while the
+        device was gone)."""
+        nonlocal fh, last_frame
         if args.no_device:
             print(line, flush=True)
-        else:
-            fh.write(frame)
-            # Flush every frame: hidraw writes are buffered (~8 KB), and 64-byte
-            # frames at the 60 Hz output rate would batch for seconds before
-            # reaching the device, which only reacts to complete reports (proved
-            # live: daemon ran minutes while the speakers kept the previous
-            # single-shot frame).
-            fh.flush()
+            return True
+        if frame == last_frame:
+            return True
+        while True:
+            try:
+                fh.write(frame)
+                # Flush every frame: hidraw writes are buffered (~8 KB), and 64-byte
+                # frames at the 60 Hz output rate would batch for seconds before
+                # reaching the device, which only reacts to complete reports (proved
+                # live: daemon ran minutes while the speakers kept the previous
+                # single-shot frame).
+                fh.flush()
+            except OSError as exc:
+                # The speaker's USB link resets under load (journal: OSError
+                # 71/19 on write/flush/close). Crashing into the systemd
+                # restart loop makes the drops worse: wait it out instead.
+                print("Arena 7 link lost (%s); waiting for the device" % exc,
+                      file=sys.stderr)
+                try:
+                    fh.close()
+                except OSError:
+                    pass  # the device is already gone; closing must not raise
+                fh = wait_for_device()
+                if fh is None:
+                    return False
+                last_frame = None  # reset speaker lost its LED state: resend
+                continue
+            last_frame = frame
+            return True
 
     next_output = time.monotonic()
     next_capture = next_output  # capture schedule (only when a zone is ambient)
@@ -372,7 +455,8 @@ def run_loop(args, cfg, mtime, state):
             if all(z["style"] == "off" for z in cfg["zones"]):
                 if not off_sent:
                     frame = build_masked_frame(cfg, [(0, 0, 0)] * 4, 0)
-                    emit(frame, summary_line(cfg, [(0, 0, 0)] * 4, 0))
+                    if not emit(frame, summary_line(cfg, [(0, 0, 0)] * 4, 0)):
+                        break
                     off_sent = True
                 time.sleep(OFF_POLL_S)
                 continue
@@ -418,13 +502,17 @@ def run_loop(args, cfg, mtime, state):
             zones = build_zones(cfg, now, ambient)
             brightness = ui_brightness_to_protocol(cfg["global"]["brightness"])
             frame = build_masked_frame(cfg, zones, brightness)
-            emit(frame, summary_line(cfg, zones, brightness))
+            if not emit(frame, summary_line(cfg, zones, brightness)):
+                break
             next_output += 1.0 / OUTPUT_FPS
             if next_output < now:
                 next_output = now
     finally:
         if fh is not None:
-            fh.close()
+            try:
+                fh.close()
+            except OSError:
+                pass  # device already gone: a raising close must not mask the exit
     return 0
 
 

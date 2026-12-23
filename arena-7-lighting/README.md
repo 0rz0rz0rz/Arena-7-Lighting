@@ -6,7 +6,8 @@ This makes your SteelSeries Arena 7 speakers mirror your screen: the
 weighted median color of the left half of your display lights the two left
 zones (weight peaks 10% in from the edge and falls again at the edge), and
 the right half lights the two right zones. A dim non-black scene is lifted
-to a minimum glow; pure black stays black.
+to a minimum glow; even pure black keeps lit zones glowing dim neutral grey
+(only zones set to Off stay dark).
 
 Each of the four zones (left base, left rear, right base, right rear) gets
 its own style and color: **Ambient** (screen mirror), **Static color**,
@@ -56,7 +57,7 @@ plugin uses (quick row, zone cards, global sliders, presets, Start/Stop), in
 the Umbriel-Settings look, themed by Noctalia when available (user palette →
 KDE color scheme → Qt palette fallback). It reads and writes the same config
 file as the plugin and controls the daemon through the systemd user service.
-Tests for the window and the helper: `python3 tests/run.py` from the repo root
+Tests for the window, the helper and the daemon: `python3 tests/run.py` from the repo root
 ([root README](../README.md)).
 
 ## Daily use

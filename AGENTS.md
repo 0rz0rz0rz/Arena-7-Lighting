@@ -19,6 +19,6 @@
 - AppImage child probe: run with the bundled `opt/python3.12/bin/python3.12`; `usr/bin/python3.12` is a bash wrapper (child cmdline starts `/bin/bash`), so argv checks fail.
 - Standalone app = vendored Umbriel-Settings host (`arena-7-lighting/host/`, web renderer verbatim); UI stays `noctalia-plugin/arena-7-lighting/panel.luau` run as the app entry.
 - AppImage bundle: helper sits in `ui_shared/`, `ambient.py` in `arena-7-lighting/` — load_core walks up; entrypoint also exports ARENA_CORE_DIR as fallback.
-- build-appimage.sh copies sampler.py into the bundle: after a sampler.py edit the AppImage keeps the old sampler until rebuilt (bash appimage/build-appimage.sh).
+- build-appimage.sh copies ambient.py and sampler.py into the bundle: after editing either the AppImage keeps the old copy until rebuilt (bash appimage/build-appimage.sh).
 - Offscreen WebEngine checks: import app_window before QApplication; teardown pools.shutdown → deleteLater → sendPostedEvents(DeferredDelete) or QtWebEngine crashes at exit.
 - Background subagent running: reply with plain text only — no tool calls, not even a no-op `execute`. The background-result message wakes the session on its own.
