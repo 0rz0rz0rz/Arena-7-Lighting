@@ -215,6 +215,26 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(list(self.preset("delete")), ["Look"])
         self.assertEqual(self.preset("delete"), {})
 
+    def test_start_and_stop_buttons_run_the_daemon(self):
+        """Clicks the real button: 0.4.0 shipped with one that only raised an error."""
+        with patch.dict(os.environ, {"ARENA_CHILD_CMD": "sleep 60", "APPIMAGE": "/tmp/arena-test.AppImage"}):
+            pid_file = os.path.join(os.path.dirname(os.environ["ARENA_CONFIG_PATH"]), "daemon.pid")
+            click = """(() => { document.querySelector('[data-key="service"]').click(); return 1 })()"""
+            label = """document.querySelector('[data-key="service"]').innerText.trim().split('\\n').pop()"""  # after the icon
+            for expected, running in (("Stop", True), ("Start", False)):
+                js(self.win, click)
+                deadline = time.monotonic() + 6
+                while js(self.win, label) != expected and time.monotonic() < deadline:
+                    pause()
+                self.assertEqual((js(self.win, label), os.path.exists(pid_file)), (expected, running),
+                                 self.win.host.errors)
+        self.assertEqual(self.win.host.errors, [])
+
+    def test_the_app_offers_no_start_with_noctalia(self):
+        shown = js(self.win, "document.getElementById('root').innerText")
+        self.assertIn("Fade out when locked or asleep", shown)
+        self.assertNotIn("Start with Noctalia", shown)
+
     def test_changes_made_elsewhere_show_up(self):
         path = os.environ["ARENA_CONFIG_PATH"]
         with open(path) as fh:

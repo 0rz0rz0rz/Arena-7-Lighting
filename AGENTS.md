@@ -38,3 +38,4 @@
 - Test Noctalia changes in a private instance, not the user's: `env -i HOME=<tmp> XDG_RUNTIME_DIR=<tmp, 0700> WLR_BACKENDS=headless dbus-run-session -- umbriel -c <cfg> -s <script>`, with a copy of the plugin whose find_hidraw returns /dev/null.
 - Community release: validate with the pinned validate-plugins.py (--profile community) and `noctalia plugins lint`. PR text: docs/community-pr.md.
 - NEVER open, update or mark ready a PR to noctalia-dev/community-plugins (or push a branch for one) unless the user explicitly asks for that step. A yes to committing or pushing this repo is not a yes to a PR (user, 2026-12-27).
+- The app marks itself with the global `APP` (host/runtime.py), not with script arguments: 0.4.0 shipped an AppImage whose Start/Stop raised an error because panel.luau read `...`. Before a release, click Start and Stop in the built bundle (test_render does it for the checkout) (2026-12-28).

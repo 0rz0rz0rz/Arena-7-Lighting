@@ -6,7 +6,7 @@
 -- Sliders commit on onDragEnd, not onChange: the host also fires onChange as an echo when a render moves one.
 -- Runs on Noctalia's Luau and the app's Lua 5.4: no Luau-only syntax here.
 
-local options = ...  -- the app passes { isApp = true }, Noctalia nothing
+local isApp = type(APP) == "table" and APP.isApp == true  -- a global only the app defines (host/runtime.py)
 local helper = require("./lib/helper.luau")
 local speakers = require("./lib/speakers.luau")
 
@@ -88,8 +88,6 @@ end
 local function whole(n)
   return math.floor((tonumber(n) or 0) + 0.5)
 end
-
-local isApp = type(options) == "table" and options.isApp == true
 
 local function setError(err)
   S.error = (type(err) == "table" and err.error) or "The helper call failed."
