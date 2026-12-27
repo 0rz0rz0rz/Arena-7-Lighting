@@ -19,36 +19,44 @@ v1 configs ({"mode": ..., "zones": [bool x4], ...}, as written by GUI v1)
 are migrated on load: the original bytes are copied to <config>.v1.bak
 (never overwritten) and the file is rewritten as v2.
 
-Normalized views, both accepting v1 and v2 dicts: sanitize_v2() (daemon,
-per-zone defaults filled) and sanitize() (flat v1 view for GUI v1).
+sanitize_v2() accepts both versions, fills defaults and clamps every value.
 
 Per-zone styles:
   ambient  outer-left/right 20% strips, per-channel edge-weighted medians ->
            zones 0,1 / 2,3, interpolated between captures at OUTPUT_FPS
-           (grim capture)
+           (sampler.py)
   static   constant zone color
   cycle    hue rotates 360 deg over ~10 s, shifted by the zone hue_offset
   breath   zone color scaled by a sine, period ~4 s
   off      zone black, brightness byte 0
 
-Lit zones never emit below MIN_BRIGHTNESS_FRACTION (15%) of full scale: a
-black color (black screen, dark video, breath trough) glows neutral grey at
-the floor, so the lights keep a dim neutral glow instead of going fully off.
+Lit zones never emit below MIN_BRIGHTNESS_FRACTION (5%) of full scale: a
+black color (black screen, dark video) glows neutral grey at the floor, so the
+lights keep a dim neutral glow instead of going fully off. Near-black screens
+blend into that grey evenly. Breathing bottoms out at the floor in its own
+color.
+
+Screen capture runs on a worker thread: it waits for the screen to change (or
+~50 ms for grim), which would stall the output ticks and turn the
+interpolation into jumps.
 
 CLI: ambient.py [--config PATH] [--no-device] [--dry-run] [--seconds N]
 Exit codes follow arena_rgb.py: 0 ok, 1 device not found, 2 permission.
 """
 
 import argparse
+import concurrent.futures
 import json
 import math
 import os
+import select
 import shutil
 import sys
+import tempfile
 import time
 
 import arena_rgb
-from sampler import capture_ppm, parse_ppm, sample_pair
+from sampler import Screen
 
 CONFIG_PATH = os.path.expanduser("~/.config/arena-7-lighting/config.json")
 VALID_MODES = ("ambient", "static", "cycle", "breath", "off")
@@ -58,6 +66,9 @@ OFF_POLL_S = 1.0
 # How often to look for the device again after a link loss: the speaker's
 # own USB link resets under load and re-enumerates a few seconds later.
 RECONNECT_POLL_S = 1.0
+# How often to check the link while nothing is written (static scene, all off):
+# without a write, a replugged speaker would otherwise stay in its default look.
+LINK_CHECK_S = 1.0
 SKIP_LOG_INTERVAL_S = 5.0
 # LED output rate, fixed. Why: a hidraw write takes microseconds, while the
 # fps slider only gates the expensive screen capture; the lights must refresh
@@ -70,20 +81,10 @@ WHITE_COLOR = [255, 255, 255]
 # Lit zones never emit darker than this fraction of full scale (max color
 # channel): the user wants the lights to keep glowing even on a black
 # screen ("never turn off completely"), and the black-screen glow lands
-# AT this floor. ceil(0.15 * 255) = 39.
-MIN_BRIGHTNESS_FRACTION = 0.15
+# AT this floor. ceil(0.05 * 255) = 13.
+MIN_BRIGHTNESS_FRACTION = 0.05
 # brightness/smoothness are UI scales (0-100); the protocol wants 0-10 and an
 # EMA alpha. Mapping helpers are unit-tested, so keep them pure.
-# DEFAULT_CONFIG is the v1 shape gui.py (v1) imports and round-trips; keep it.
-DEFAULT_CONFIG = {
-    "mode": "ambient",
-    "zones": [True, True, True, True],  # left-base, left-rear, right-base, right-rear
-    "brightness": 80,                   # UI 0-100 -> protocol 8
-    "fps": 10,
-    "smoothness": 26,                   # UI -> EMA alpha ~0.30
-    "static_left": list(DEFAULT_COLOR),
-    "static_right": list(DEFAULT_COLOR),
-}
 DEFAULT_CONFIG_V2 = {
     "version": 2,
     "global": {"brightness": 80, "fps": 10, "smoothness": 26, "autostart": False},
@@ -120,7 +121,7 @@ def hsv_to_rgb(h, s, v):
 def _clamp_int(value, lo, hi, default):
     try:
         return max(lo, min(hi, int(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # Overflow: JSON Infinity
         return default
 
 
@@ -128,7 +129,7 @@ def _clamp_color(value, default):
     if isinstance(value, (list, tuple)) and len(value) == 3:
         try:
             return [max(0, min(255, int(round(c)))) for c in value]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
     return list(default)
 
@@ -217,64 +218,66 @@ def sanitize_v2(raw):
     }
 
 
-def sanitize(raw):
-    """Legacy (v1) view for GUI v1: accepts v1 or v2 dicts, returns the flat
-    v1 shape gui.py consumes and round-trips. Per-zone styles collapse:
-    off zone -> false; one shared style -> that mode; mixed -> static."""
-    v2 = sanitize_v2(raw)
-    styles = [z["style"] for z in v2["zones"]]
-    mode = styles[0] if len(set(styles)) == 1 else "static"
-    left = (v2["zones"][0]["color"] if styles[0] == "static"
-            else list(DEFAULT_CONFIG["static_left"]))
-    right = (v2["zones"][2]["color"] if styles[2] == "static"
-             else list(DEFAULT_CONFIG["static_right"]))
-    return {
-        "mode": mode,
-        "zones": [s != "off" for s in styles],
-        "brightness": v2["global"]["brightness"],
-        "fps": v2["global"]["fps"],
-        "smoothness": v2["global"]["smoothness"],
-        "static_left": left,
-        "static_right": right,
-    }
+def write_json(path, data):
+    """Replace a JSON file atomically: readers see the old or the new file,
+    never a partial one. The temp name is unique, so two writers cannot
+    rename each other's file away."""
+    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                                   prefix=".%s." % os.path.basename(path),
+                                   suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
-def load_config(path):
+def load_config(path, fallback=None):
     """Return (sanitized v2 cfg, mtime). Creates the dir and a default v2
     file if missing. A v1 file is migrated in place: original bytes copied
-    to <path>.v1.bak (kept if one already exists), file rewritten as v2."""
+    to <path>.v1.bak (kept if one already exists), file rewritten as v2.
+    An unreadable file yields `fallback` (the daemon's running config, so an
+    editor's half-saved file cannot flip the lights) or the defaults."""
     directory = os.path.dirname(path)
     if directory and not os.path.isdir(directory):
         os.makedirs(directory, exist_ok=True)
     if not os.path.exists(path):
-        with open(path, "w") as fh:
-            json.dump(DEFAULT_CONFIG_V2, fh, indent=2)
-            fh.write("\n")
+        write_json(path, DEFAULT_CONFIG_V2)
+    # Before the read: a save landing in between then triggers one more
+    # reload instead of being missed.
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0.0
     raw = None
     try:
         with open(path) as fh:
             raw = json.load(fh)
     except (OSError, ValueError) as exc:
-        print("config unreadable (%s); using defaults" % exc, file=sys.stderr)
+        print("config unreadable (%s); %s" % (
+            exc, "using defaults" if fallback is None else "keeping the current one"),
+            file=sys.stderr)
+        if fallback is not None:
+            return fallback, mtime
     if isinstance(raw, dict) and raw.get("version") != 2:
         v2 = migrate_v1_to_v2(raw)
         try:
             bak = path + ".v1.bak"
             if not os.path.exists(bak):
                 shutil.copyfile(path, bak)
-            with open(path, "w") as fh:
-                json.dump(v2, fh, indent=2)
-                fh.write("\n")
+            write_json(path, v2)
         except OSError as exc:
             # Migration is best effort: an unwritable dir must not kill the
             # daemon, the in-memory v2 cfg still drives the lights.
             print("config migration not persisted (%s); using in-memory v2" % exc,
                   file=sys.stderr)
         raw = v2
-    try:
-        mtime = os.path.getmtime(path)
-    except OSError:
-        mtime = 0.0
     return sanitize_v2(raw), mtime
 
 
@@ -289,8 +292,18 @@ def zone_effect_color(zone, now):
         return hsv_to_rgb(hue, 1.0, 1.0)
     if style == "breath":
         factor = 0.5 - 0.5 * math.cos(2.0 * math.pi * now / BREATH_PERIOD_S)
+        top = max(zone["color"])
+        if top:
+            # Stop at the floor here: rounding to black first would make
+            # floor_color flash neutral grey at every trough.
+            factor = max(factor, brightness_floor() / top)
         return tuple(int(round(c * factor)) for c in zone["color"])
     return (0, 0, 0)
+
+
+def brightness_floor():
+    """Lowest allowed value of a lit zone's brightest channel."""
+    return math.ceil(MIN_BRIGHTNESS_FRACTION * 255)
 
 
 def floor_color(color):
@@ -299,7 +312,7 @@ def floor_color(color):
     above is never dimmed. Pure black has no direction: it glows NEUTRAL at
     the floor (grey), whatever the zone's configured color — a dark video
     must not light the speakers in the selected color."""
-    floor = math.ceil(MIN_BRIGHTNESS_FRACTION * 255)
+    floor = brightness_floor()
     if color == (0, 0, 0):
         return (floor, floor, floor)
     top = max(color)
@@ -309,17 +322,26 @@ def floor_color(color):
     return tuple(int(round(c * scale)) for c in color)
 
 
+def fill_to_floor(color):
+    """Bring a sampled screen color up to the floor by adding grey: black gives
+    the neutral glow and a nearly black sample almost the same, so dark video
+    neither jumps nor flashes tinted. At/above the floor it is unchanged."""
+    lift = max(0, brightness_floor() - max(color))
+    return tuple(c + lift for c in color)
+
+
 def build_zones(cfg, now, ambient):
     """Per-zone colors for one output tick. `ambient` = (left, right) colors
     for the ambient sides (lerped between captures in the loop; raw sample
     on dry-run). Ambient zones take their side color, off zones black. Lit
-    zones pass through the brightness floor (floor_color) — the one
-    chokepoint feeding both the device frame and the --no-device lines."""
+    zones pass through the brightness floor (floor_color; fill_to_floor for
+    screen colors) — the one chokepoint feeding both the device frame and the
+    --no-device lines."""
     zones = []
     for i, z in enumerate(cfg["zones"]):
         style = z["style"]
         if style == "ambient":
-            zones.append(floor_color(ambient[i // 2]))
+            zones.append(fill_to_floor(ambient[i // 2]))
         elif style == "off":
             zones.append((0, 0, 0))
         else:
@@ -348,6 +370,34 @@ def summary_line(cfg, zones, brightness):
     return "%s b=%d" % (" ".join(parts), brightness)
 
 
+def lerp_color(a, b, t):
+    return tuple(int(round(p + (n - p) * t)) for p, n in zip(a, b))
+
+
+def capture_sides(screen, state, global_cfg):
+    """Sample the screen once; returns the smoothed (left, right) colors.
+    Waits at most one capture interval for the screen to change."""
+    state["alpha"] = ui_smoothness_to_alpha(global_cfg["smoothness"])
+    return screen.sample(state, 1.0 / global_cfg["fps"])
+
+
+def link_alive(fh):
+    """False once the open hidraw node's device is gone (the kernel then
+    reports POLLERR/POLLHUP on it). Costs no USB traffic."""
+    try:
+        poller = select.poll()
+        poller.register(fh.fileno(), 0)
+        return not any(ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL)
+                       for _fd, ev in poller.poll(0))
+    except (OSError, ValueError):
+        return False
+
+
+def seconds_asleep():
+    """Time spent suspended since boot: only this clock runs on meanwhile."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
+
 def run_loop(args, cfg, mtime, state):
     """Main loop; emits frames (print or hidraw) until --seconds elapses.
     On device loss it waits for the device and resends instead of crashing;
@@ -372,10 +422,13 @@ def run_loop(args, cfg, mtime, state):
     # identical frames are skipped instead of streamed at 60 Hz: the
     # constant firehose is what keeps resetting the speaker's USB link.
     last_frame = None
+    next_link_check = time.monotonic() + LINK_CHECK_S
+    asleep = seconds_asleep()
 
     def wait_for_device():
         """Poll until the device reappears; returns the new handle, or None
         if the deadline passes first (caller then exits cleanly)."""
+        last_error = None
         while True:
             if deadline is not None:
                 remaining = deadline - time.monotonic()
@@ -385,25 +438,37 @@ def run_loop(args, cfg, mtime, state):
             if path is not None:
                 try:
                     new_fh = open(path, "wb")
-                except PermissionError:
-                    print("permission denied on %s: run with sudo, or install the "
-                          "udev rule (see README)" % path, file=sys.stderr)
-                    return None
-                print("Arena 7 link restored: %s (%s)" % (path, name),
-                      file=sys.stderr)
-                return new_fh
+                except OSError as exc:
+                    # Normal while the speaker re-enumerates: the node shows
+                    # up before udev applies the rule, or is gone again.
+                    if str(exc) != last_error:
+                        last_error = str(exc)
+                        print("cannot open %s yet (%s); retrying" % (path, exc),
+                              file=sys.stderr)
+                else:
+                    print("Arena 7 link restored: %s (%s)" % (path, name),
+                          file=sys.stderr)
+                    return new_fh
             time.sleep(min(RECONNECT_POLL_S, remaining)
                        if deadline is not None else RECONNECT_POLL_S)
 
-    def emit(frame, line):
+    def emit(frame, zones, brightness):
         """Returns False when the loop must stop (deadline passed while the
         device was gone)."""
-        nonlocal fh, last_frame
+        nonlocal fh, last_frame, next_link_check, asleep
         if args.no_device:
-            print(line, flush=True)
+            print(summary_line(cfg, zones, brightness), flush=True)
             return True
         if frame == last_frame:
-            return True
+            ts = time.monotonic()
+            if ts < next_link_check:
+                return True
+            next_link_check = ts + LINK_CHECK_S
+            slept, asleep = seconds_asleep() - asleep, seconds_asleep()
+            # After a suspend the speaker may have lost its colors without
+            # its device node going away: send the frame again.
+            if slept < 1.0 and link_alive(fh):
+                return True
         while True:
             try:
                 fh.write(frame)
@@ -433,11 +498,17 @@ def run_loop(args, cfg, mtime, state):
 
     next_output = time.monotonic()
     next_capture = next_output  # capture schedule (only when a zone is ambient)
-    last_capture_time = 0.0
-    # Displayed color lerps from prev_target toward target between captures;
+    # One worker, at most one capture in flight; only it touches `state` and
+    # `screen`.
+    screen = Screen()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    capture = None
+    # Displayed (left, right) moves from lerp_from to target over lerp_time;
     # black until the first successful capture (a failed one holds steady).
-    prev_target = [(0, 0, 0)] * 4
-    target = [(0, 0, 0)] * 4
+    black = ((0, 0, 0), (0, 0, 0))
+    ambient = lerp_from = target = black
+    lerp_start = next_output
+    lerp_time = 1.0
     off_sent = False
     skip_count = 0
     last_skip_log = 0.0
@@ -448,17 +519,20 @@ def run_loop(args, cfg, mtime, state):
                 break
             try:
                 if os.path.getmtime(args.config) != mtime:
-                    cfg, mtime = load_config(args.config)
+                    cfg, mtime = load_config(args.config, fallback=cfg)
                     off_sent = False
             except OSError:
                 pass
             if all(z["style"] == "off" for z in cfg["zones"]):
-                if not off_sent:
+                # Repeated calls write nothing, but notice a replugged speaker.
+                if not off_sent or not args.no_device:
                     frame = build_masked_frame(cfg, [(0, 0, 0)] * 4, 0)
-                    if not emit(frame, summary_line(cfg, [(0, 0, 0)] * 4, 0)):
+                    if not emit(frame, [(0, 0, 0)] * 4, 0):
                         break
                     off_sent = True
-                time.sleep(OFF_POLL_S)
+                time.sleep(OFF_POLL_S if deadline is None else
+                           max(0.0, min(OFF_POLL_S, deadline - time.monotonic())))
+                next_output = time.monotonic()
                 continue
             off_sent = False
             if now < next_output:
@@ -468,46 +542,45 @@ def run_loop(args, cfg, mtime, state):
                     break
             styles = [z["style"] for z in cfg["zones"]]
             if "ambient" in styles:
-                if now >= next_capture:
+                interval = 1.0 / cfg["global"]["fps"]
+                if capture is not None and capture.done():
                     try:
-                        width, height, rgb = parse_ppm(capture_ppm())
-                        state["alpha"] = ui_smoothness_to_alpha(
-                            cfg["global"]["smoothness"])
-                        left, right = sample_pair(rgb, width, height, state)
-                        prev_target = target
-                        target = [left, left, right, right]
-                        last_capture_time = now
+                        sides = capture.result()
                     except (RuntimeError, ValueError, OSError) as exc:
-                        # Keep prev_target/target: the displayed color holds
-                        # steady (t clamps to 1) instead of dying. Throttled:
-                        # a persistently failing capture (e.g. grim hanging)
-                        # would otherwise log every capture attempt.
+                        # Keep the target: the displayed color holds steady
+                        # instead of dying. Throttled: a persistently failing
+                        # capture (e.g. grim hanging) would otherwise log
+                        # every attempt.
                         skip_count += 1
-                        ts = time.monotonic()
-                        if skip_count == 1 or ts - last_skip_log >= SKIP_LOG_INTERVAL_S:
+                        if skip_count == 1 or now - last_skip_log >= SKIP_LOG_INTERVAL_S:
                             print("frame skipped (%d so far): %s" % (skip_count, exc),
                                   file=sys.stderr)
-                            last_skip_log = ts
-                    next_capture += 1.0 / cfg["global"]["fps"]
-                    if next_capture < now:  # fell behind (slow capture): resync, no burst
-                        next_capture = now
-                t = max(0.0, min(1.0, (now - last_capture_time) * cfg["global"]["fps"]))
-                l, r = prev_target[0], target[0]
-                left = tuple(int(round(p + (n - p) * t)) for p, n in zip(l, r))
-                l, r = prev_target[2], target[2]
-                right = tuple(int(round(p + (n - p) * t)) for p, n in zip(l, r))
-                ambient = (left, right)
-            else:
-                ambient = ((0, 0, 0), (0, 0, 0))
+                            last_skip_log = now
+                    else:
+                        # Start from what is shown now, so a new target never
+                        # jumps; stretch over the real capture interval when
+                        # grim cannot keep up with the configured rate.
+                        lerp_from, target = ambient, sides
+                        lerp_time = max(interval, min(1.0, now - lerp_start))
+                        lerp_start = now
+                    capture = None
+                if capture is None and now >= next_capture:
+                    capture = pool.submit(capture_sides, screen, state, cfg["global"])
+                    next_capture = max(next_capture + interval, now)
+                t = max(0.0, min(1.0, (now - lerp_start) / lerp_time))
+                ambient = tuple(lerp_color(p, n, t)
+                                for p, n in zip(lerp_from, target))
             zones = build_zones(cfg, now, ambient)
             brightness = ui_brightness_to_protocol(cfg["global"]["brightness"])
             frame = build_masked_frame(cfg, zones, brightness)
-            if not emit(frame, summary_line(cfg, zones, brightness)):
+            if not emit(frame, zones, brightness):
                 break
             next_output += 1.0 / OUTPUT_FPS
             if next_output < now:
                 next_output = now
     finally:
+        pool.shutdown(wait=True)  # at most grim's 2 s timeout
+        screen.close()
         if fh is not None:
             try:
                 fh.close()
@@ -534,10 +607,7 @@ def main(argv):
     if args.dry_run:
         try:
             if any(z["style"] == "ambient" for z in cfg["zones"]):
-                width, height, rgb = parse_ppm(capture_ppm())
-                state["alpha"] = ui_smoothness_to_alpha(cfg["global"]["smoothness"])
-                left, right = sample_pair(rgb, width, height, state)
-                ambient = (left, right)
+                ambient = capture_sides(Screen(), state, cfg["global"])
             else:
                 ambient = ((0, 0, 0), (0, 0, 0))
             zones = build_zones(cfg, time.monotonic(), ambient)

@@ -153,3 +153,25 @@
 ## Ideas
 
 - (none new)
+
+## 2026-12-23 — floor 15% -> 5% (finished)
+
+## Decisions
+
+- Base: 3c4d618 (HEAD — the commit the user asked for after round 3; the tree was clean at that commit). Archived plans: docs/plans/arena-7-lighting-{daemon-hardening-brightness-floor,floor-15pct,neutral-floor-glow}-FINISHED.md.
+- Decision: MIN_BRIGHTNESS_FRACTION 0.15 -> 0.05 (floor = ceil(0.05*255) = 13). Neutral black path, lift-only-for-non-black, reconnect and skip-identical all unchanged.
+- Decision: sweep "15%"/0.15 floor mentions in code + READMEs; docs/plans archives stay as history.
+- Decision: tester pass skipped when <=3 files and step checks prove every point (same as prior rounds).
+
+## Problems
+
+- Round 4 step 1: implementer ses_d5b856b46ffeH4a6WCqEznlDwD reported CONTEXT FULL after finishing the tests-first half (tests in tree expect 5%: default 0.05, bright-black (13,13,13), dim lift (4,9,13); red recorded: 2 fails for the right reason — (39,39,39) and (13,26,39) vs the literals — other 11 pass). Rest (ambient.py constant/comment/docstring, README line, checks A-green + B) dispatched to a fresh implementer per the workflow's CONTEXT FULL rule.
+
+## Evidence
+
+- Round 4 step 1 evidence (two implementer reports, count as checked): tests updated first; red recorded; then ambient.py MIN_BRIGHTNESS_FRACTION 0.05 + comment "ceil(0.05 * 255) = 13" + docstring "(5%)", README.md:107 "the 5% brightness floor". Green: 13/13 (2.6 s); suite 24 passed/0 failed/0 skipped. Smoke (function level): black -> (13,13,13); (5,0,6) -> (11,0,13); floor 13. Worker fixed its own check-A failure: the old dim input (10,20,30) sits ABOVE the new floor (max 30 >= 13) so lift-only left it untouched while the literal (4,9,13) implied scaling down — input changed to (2,4,6) -> (4,9,13), intent and literal kept, 13/13 after. Sweep: tests:311 "15%" left (quotes the user's request history, ends "make the lowest 5%"); docs/plans history; sampler.py "glow floor" is a separate concept (max 90, no 15%/0.15); AGENTS.md:9 carries no number. Service on OLD 15% code until step 2.
+- Step 2 (main's check, 22:02): `systemctl --user restart arena-7-lighting.service` -> active/running, NRestarts=0, PID 2022919, ExecMainStartTimestamp 22:02:50 newer than ambient.py mtime 21:57:52 and sampler.py 15:45:47 (stale-daemon check passed); journal "using /dev/hidraw1 (hidraw1)", no crash lines in 65 s; kernel USB log clean since the restart. The 5% glow itself: user's eyes (Waiting line).
+
+## Ideas
+
+- (none new)

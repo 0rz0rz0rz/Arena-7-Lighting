@@ -12,9 +12,9 @@ for the right reason: the static scene writes ~30 frames (1920 bytes) in
 of run_loop (plus the ENODEV close in its finally). The guard tests
 (startup exit codes, --no-device output) pass on both versions.
 
-The brightness-floor tests pin the 15% floor (39 = ceil(0.15*255)): non-black
+The brightness-floor tests pin the 5% floor (13 = ceil(0.05*255)): non-black
 colors lift to the floor (never dimmed), a pure-black sample glows NEUTRAL
-(39,39,39) whatever the zone's configured color, and "off" stays dark.
+(13,13,13) whatever the zone's configured color, and "off" stays dark.
 """
 
 import argparse
@@ -25,6 +25,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -45,7 +46,7 @@ FAKE_PATH = "/dev/hidraw-test-fake"
 
 def write_config(root, style="static", color=(255, 0, 0), zones=None):
     """v2 config in the temp dir. static/cycle keep run_loop away from grim;
-    ambient zones only run through run_loop with capture_ppm patched (the
+    ambient zones only run through run_loop with Screen patched (the
     build_zones unit tests never loop, so they need no display either)."""
     path = os.path.join(root, "config.json")
     if zones is None:
@@ -61,10 +62,6 @@ def write_config(root, style="static", color=(255, 0, 0), zones=None):
         json.dump(cfg, fh)
     return path
 
-
-# Valid P6 stream, pure black: what a black screen samples (the sampler's
-# glow floor leaves median 0 alone).
-BLACK_PPM = b"P6\n2 2\n255\n" + b"\x00" * 12
 
 
 def zone_rgb(frame, i):
@@ -82,7 +79,7 @@ def floor_channel():
     """Minimum allowed max-channel for a lit zone. References the daemon's
     constant, not a magic number; the getattr default keeps tests red on
     bytes (not AttributeError) before the constant exists."""
-    return math.ceil(getattr(ambient, "MIN_BRIGHTNESS_FRACTION", 0.15) * 255)
+    return math.ceil(getattr(ambient, "MIN_BRIGHTNESS_FRACTION", 0.05) * 255)
 
 
 def make_args(config_path, no_device=False, seconds=None):
@@ -104,6 +101,10 @@ class FakeDevice:
         self._writes = 0
         self._fail_on = fail_on
         self._close_raises = close_raises
+        self._idle = open(os.devnull, "wb")  # a healthy fd for link checks
+
+    def fileno(self):
+        return self._idle.fileno()
 
     def write(self, data):
         self._writes += 1
@@ -116,8 +117,23 @@ class FakeDevice:
             raise OSError(19, "No such device")
 
     def close(self):
+        self._idle.close()
         if self._close_raises:
             raise OSError(19, "No such device")
+
+
+class FakeScreen:
+    """Stands in for sampler.Screen: one color, after `delay` seconds."""
+
+    def __init__(self, color, delay=0.01):
+        self.color, self.delay = color, delay
+
+    def sample(self, state, timeout):
+        time.sleep(self.delay)
+        return self.color, self.color
+
+    def close(self):
+        pass
 
 
 class StaticSceneWritesOnceTest(unittest.TestCase):
@@ -250,6 +266,118 @@ class ReconnectAfterLossTest(unittest.TestCase):
                              "link-lost must be logged once, not per poll")
 
 
+class ReconnectRaceTest(unittest.TestCase):
+    """While the speaker re-enumerates its node can be unreadable (udev has
+    not run yet) or vanish again: the daemon keeps waiting for it."""
+
+    def test_open_errors_during_reconnect_are_retried(self):
+        with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
+            config_path = write_config(root, "cycle")
+            cfg, mtime = ambient.load_config(config_path)
+            fh1 = FakeDevice(fail_on="write")
+            fh2 = FakeDevice(close_raises=False)
+            stderr = io.StringIO()
+            with patch.object(arena_rgb, "find_hidraw",
+                              return_value=(FAKE_PATH, "hidrawTEST")), \
+                    patch("builtins.open", side_effect=[
+                        fh1,
+                        PermissionError(13, "Permission denied"),
+                        FileNotFoundError(2, "No such file"), fh2]), \
+                    patch.object(ambient, "RECONNECT_POLL_S", 0.02), \
+                    patch.object(sys, "stderr", stderr):
+                rc = ambient.run_loop(make_args(config_path, seconds=0.5), cfg, mtime, {})
+            self.assertEqual(rc, 0)
+            self.assertTrue(fh2.frames, "never reconnected: %s" % stderr.getvalue())
+
+
+class IdleLinkTest(unittest.TestCase):
+    """Nothing is written for a static or all-off scene, so the loss must be
+    noticed without a write; a pipe stands in for the hidraw node (both
+    report POLLERR once the other side is gone)."""
+
+    def check(self, style):
+        with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
+            config_path = write_config(root, style, (255, 0, 0))
+            cfg, mtime = ambient.load_config(config_path)
+            reader, writer = os.pipe()
+            first = os.fdopen(writer, "wb")
+            fh2 = FakeDevice(close_raises=False)
+            unplug = threading.Timer(0.1, os.close, (reader,))
+            with patch.object(arena_rgb, "find_hidraw",
+                              return_value=(FAKE_PATH, "hidrawTEST")), \
+                    patch("builtins.open", side_effect=[first, fh2]), \
+                    patch.object(ambient, "LINK_CHECK_S", 0.05), \
+                    patch.object(ambient, "OFF_POLL_S", 0.05), \
+                    patch.object(sys, "stderr", io.StringIO()):
+                unplug.start()
+                rc = ambient.run_loop(make_args(config_path, seconds=0.24), cfg, mtime, {})
+            unplug.join()
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(fh2.frames), 1, "the replugged speaker got no frame")
+
+    def test_static_scene_resent_after_replug(self):
+        self.check("static")
+
+    def test_all_off_resent_after_replug(self):
+        self.check("off")
+
+
+class SuspendTest(unittest.TestCase):
+    def test_static_scene_resent_after_suspend(self):
+        with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
+            config_path = write_config(root, "static", (255, 0, 0))
+            cfg, mtime = ambient.load_config(config_path)
+            device_file = os.path.join(root, "hidraw-fake")
+            wake = time.monotonic() + 0.12
+            with patch.object(arena_rgb, "find_hidraw",
+                              return_value=(device_file, "hidrawTEST")), \
+                    patch.object(ambient, "LINK_CHECK_S", 0.04), \
+                    patch.object(ambient, "seconds_asleep",
+                                 lambda: 3600.0 if time.monotonic() > wake else 0.0), \
+                    patch.object(sys, "stderr", io.StringIO()):
+                ambient.run_loop(make_args(config_path, seconds=0.4), cfg, mtime, {})
+            self.assertEqual(os.path.getsize(device_file), 2 * 64)
+
+
+class SlowCaptureTest(unittest.TestCase):
+    """A slow grim must not hold up the output ticks."""
+
+    def test_output_keeps_ticking_during_capture(self):
+        with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
+            config_path = write_config(root, "ambient")
+            cfg, mtime = ambient.load_config(config_path)
+            stdout = io.StringIO()
+
+            with patch.object(ambient, "Screen", lambda: FakeScreen((200, 200, 200), 0.3)), \
+                    patch.object(sys, "stdout", stdout):
+                ambient.run_loop(make_args(config_path, no_device=True, seconds=1.0),
+                                 cfg, mtime, {})
+            lines = stdout.getvalue().splitlines()
+            self.assertGreater(len(lines), 30, "captures stalled the output")
+            # And the sample arrives (the last tick may still be fading to 200).
+            self.assertGreater(int(lines[-1].split("(")[1].split(",")[0]), 150)
+
+
+class ConfigRobustnessTest(unittest.TestCase):
+    def test_unreadable_file_keeps_running_config(self):
+        with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
+            config_path = write_config(root, "static", (1, 2, 3))
+            running, _ = ambient.load_config(config_path)
+            with open(config_path, "w") as fh:
+                fh.write('{"version": 2, "glo')
+            with patch.object(sys, "stderr", io.StringIO()):
+                self.assertEqual(ambient.load_config(config_path, running)[0], running)
+                self.assertEqual(ambient.load_config(config_path)[0]["zones"][0]["style"],
+                                 "ambient")
+
+    def test_infinity_falls_back_to_defaults(self):
+        inf = float("inf")
+        cfg = ambient.sanitize_v2({"version": 2, "global": {"brightness": inf},
+                                   "zones": [{"color": [inf, 0, 0]}]})
+        self.assertEqual(cfg["global"]["brightness"], 80)
+        self.assertEqual(cfg["zones"][0]["color"], ambient.DEFAULT_COLOR)
+
+
 class StartupGuardTest(unittest.TestCase):
     """Done-when: startup exit codes unchanged (1 not found, 2 permission)."""
 
@@ -307,10 +435,11 @@ class NoDeviceOutputTest(unittest.TestCase):
 
 
 class BrightnessFloorTest(unittest.TestCase):
-    """15% floor (user: "the lights never turn off completely", then "make
-    it 15%", then "no magenta on dark video"): every lit zone stays at/above
-    the floor, a pure-black sample glows NEUTRAL (floor, floor, floor)
-    whatever the configured color, style "off" stays fully dark."""
+    """5% floor (user: "the lights never turn off completely", then "make it
+    15%", "no magenta on dark video", then "make the lowest 5%"): every lit
+    zone stays at/above the floor, a pure-black sample glows NEUTRAL
+    (floor, floor, floor) whatever the configured color, style "off" stays
+    fully dark."""
 
     def test_black_ambient_glow_is_neutral_at_floor(self):
         # Black screen (the dark-video case): the ambient sides sample
@@ -335,18 +464,25 @@ class BrightnessFloorTest(unittest.TestCase):
             zones = ambient.build_zones(cfg, 0.0, ((0, 0, 0), (0, 0, 0)))
             frame = ambient.build_masked_frame(cfg, zones, 8)
             rgb = zone_rgb(frame, 0)
-            self.assertEqual(rgb, (39, 39, 39))
+            self.assertEqual(rgb, (13, 13, 13))
             self.assertLess(max(rgb), 255)  # not the full selected color
 
     def test_dim_color_lifted_proportionally_hue_kept(self):
         with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
-            config_path = write_config(root, "static", (10, 20, 30))
+            config_path = write_config(root, "static", (2, 4, 6))
             cfg, _ = ambient.load_config(config_path)
             zones = ambient.build_zones(cfg, 0.0, ((0, 0, 0), (0, 0, 0)))
             frame = ambient.build_masked_frame(cfg, zones, 8)
             rgb = zone_rgb(frame, 0)
             self.assertGreaterEqual(max(rgb), floor_channel())
-            self.assertEqual(rgb, (13, 26, 39))  # 1:2:3 kept, max at floor
+            self.assertEqual(rgb, (4, 9, 13))  # proportional, max at floor
+
+    def test_breathing_keeps_its_hue_at_the_trough(self):
+        zone = {"style": "breath", "color": [120, 0, 0], "hue_offset": 0}
+        for tick in range(int(ambient.BREATH_PERIOD_S * 60)):
+            r, g, b = ambient.floor_color(ambient.zone_effect_color(zone, tick / 60))
+            self.assertGreaterEqual(r, floor_channel())
+            self.assertEqual((g, b), (0, 0), "grey flash at tick %d" % tick)
 
     def test_bright_color_untouched(self):
         with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
@@ -386,8 +522,7 @@ class BrightnessFloorTest(unittest.TestCase):
             stderr = io.StringIO()
             with patch.object(arena_rgb, "find_hidraw",
                               return_value=(device_file, "hidrawTEST")), \
-                    patch.object(ambient, "capture_ppm",
-                                 side_effect=lambda: BLACK_PPM), \
+                    patch.object(ambient, "Screen", lambda: FakeScreen((0, 0, 0))), \
                     patch.object(sys, "stderr", stderr):
                 rc = ambient.run_loop(args, cfg, mtime, {})
             self.assertEqual(rc, 0)

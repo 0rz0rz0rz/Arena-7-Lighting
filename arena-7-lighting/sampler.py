@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Screen sampler for Arena ambient lighting.
 
-Captures the screen with grim (PPM/P6) and reports the WEIGHTED MEDIAN
+Captures the screen (wlcapture.py; grim where that is not possible) and reports the WEIGHTED MEDIAN
 COLOR of the LEFT and RIGHT screen halves (left = columns [0, width//2),
 right = columns [width//2, width); on odd widths the left half keeps
 width//2 columns and the right half the remainder), smoothed across calls
@@ -16,25 +16,36 @@ edge is not the maximum. A thin bright sliver at the screen edge carries
 the lowest weights and cannot hijack a dark screen: the weighted median
 follows the majority of weighted pixels in each half.
 
-Glow floor (unconditional): a raw median whose brightest channel is above
-0 but below GLOW_MIN_MAX is scaled - one factor for all three channels, so
-the hue is kept - so its brightest channel reaches GLOW_MIN_MAX before the
-EMA; a dim scene still lights the half. Pure black (median 0) stays black.
+Glow lift (unconditional): a dim raw median is scaled - one factor for all
+three channels, so the hue is kept - before the EMA, so a dim scene still
+lights the half. From GLOW_KNEE up its brightest channel reaches
+GLOW_MIN_MAX; below that the lift fades out evenly down to black, so dark
+video does not flicker between "black" and "dim scene".
 
 Usage:
   sampler.py --once       capture once, print "left R,G,B" / "right R,G,B"
   sampler.py --selftest   no screen: synthetic buffers, expect PASS
 
 API (used by ambient.py):
+  Screen().sample(state, timeout) -> ((R,G,B), (R,G,B)): capture + sample
   sample_pair(rgb_bytes, width, height, state) -> ((R,G,B), (R,G,B))
   state: dict with optional "alpha" (EMA factor, default 0.3) and internal
   "prev_left"/"prev_right" keys carrying the previous float colors.
 """
 
+import collections
+import functools
+import os
 import subprocess
 import sys
+import time
+
+import wlcapture
 
 GRIM_TIMEOUT_S = 2.0
+# After direct capture failed (another monitor, compositor restart, ...) use
+# grim for this long before trying it again.
+DIRECT_RETRY_S = 10.0
 
 try:
     import numpy as np
@@ -52,17 +63,23 @@ WEIGHT_PEAK = 1.0
 PEAK_POS = 0.9
 WEIGHT_EDGE = 0.1
 
-# Glow floor: a raw median with 0 < max channel < GLOW_MIN_MAX is scaled up
-# (one factor, hue kept) so a medium-dark scene still lights the half
-# instead of going dark; pure black stays black.
+# Glow lift: a raw median with GLOW_KNEE <= max channel < GLOW_MIN_MAX is scaled
+# up to GLOW_MIN_MAX (one factor, hue kept) so a medium-dark scene still lights
+# the half. Below the knee the factor stays constant, so the light falls evenly
+# to black: lifting everything above 0 to 90 made near-black video flicker.
 GLOW_MIN_MAX = 90
+GLOW_KNEE = 30
 
-# Row stride for the numpy histogram path. WHY: 50/50 halves carry 2.5x the
-# pixels of the old 20% strips; stride-1 measured median 68 ms on 2560x1440
-# (loadavg ~11, 2026-12-23) against a 20 ms budget, so only every
-# ROW_STRIDE-th row is sampled. Columns stay untouched - the per-column
-# profile weight is the signal. Values < 1 would be meaningless.
-ROW_STRIDE = 4
+# About this many evenly spaced rows are read, whatever the resolution. WHY: a
+# median does not get better with more rows, only slower (2560x1440: every 4th
+# row 12 ms, every 8th 6 ms, same colors, 2026-12-27). The numpy path keeps all
+# columns - the per-column profile weight is the signal.
+SAMPLE_ROWS = 180
+# The plain-Python path (the AppImage has no numpy) reads fewer pixels and
+# rounds the column weights to this many steps, so C code does the counting.
+STD_ROWS = 90
+STD_COLS = 160
+STD_WEIGHT_STEPS = 20
 
 
 def _profile_weight(t):
@@ -93,134 +110,164 @@ def _col_t(n, side):
 
 
 def _glow_lift(out):
-    """Glow floor (unconditional): scale a raw median so its brightest
-    channel reaches GLOW_MIN_MAX. All three channels share one factor, so
-    the hue is kept and a dim scene still lights the half before the EMA.
-    A median of 0 has nothing to lift - pure black stays black."""
+    """Lift a dim raw median (see GLOW_MIN_MAX). All three channels share one
+    factor, so the hue is kept. Continuous: 0 -> 0, knee and above -> 90."""
     m = max(out)
     if 0.0 < m < GLOW_MIN_MAX:
-        s = GLOW_MIN_MAX / m
+        s = GLOW_MIN_MAX / max(m, GLOW_KNEE)
         return [c * s for c in out]
     return out
 
 
-def _median_half_np(arr, x0, x1, side):
-    """Weighted per-channel median of the columns [x0, x1) of a half, via
-    256-bin histograms. Each column carries _profile_weight(t) for its
-    t (see _col_t). The weighted median is the first bin whose cumulative
-    weight reaches half of the total weight.
+@functools.lru_cache(maxsize=4)
+def _pixel_weights(n, side, rows):
+    """Every sampled pixel's weight, flat: the same for each frame."""
+    w = np.array([_profile_weight(t) for t in _col_t(n, side)], dtype=np.float64)
+    return np.broadcast_to(w[None, :], (rows, n)).ravel()
 
-    np.median costs ~13 ms per 20% strip (two strips + capture would blow
-    the 20 ms budget); weighted bincount + cumsum + searchsorted stays
-    inside it (old code measured median 17.8 ms per pair, loadavg ~9,
-    2026-12-22). Unlike the plain median, which averaged the two middle
-    values on even pixel counts, the weighted path returns the single bin
-    crossing half the total weight."""
+
+def _median_half_np(arr, x0, x1, side, rgb):
+    """Weighted per-channel median of the columns [x0, x1) of a half, via
+    256-bin histograms: the first value whose cumulative weight reaches half
+    of the total weight. Each column carries _profile_weight(t)."""
     n = x1 - x0
     if n <= 0:
         return [0.0, 0.0, 0.0]
-    w = np.array([_profile_weight(t) for t in _col_t(n, side)], dtype=np.float64)
-    # Every ROW_STRIDE-th row only (see the ROW_STRIDE comment): columns
-    # stay complete so each column keeps its profile weight.
-    strip = arr[::ROW_STRIDE, x0:x1]
-    rows = strip.shape[0]
-    # Ravel the broadcast weights ONCE per half: bincount's scatter is
-    # cheap, but re-materializing the (rows, n) float copy inside the
-    # channel loop cost ~2.7 ms per channel (measured 2026-12-22).
-    pix_w = np.broadcast_to(w[None, :], (rows, n)).ravel()
+    strip = arr[::max(1, arr.shape[0] // SAMPLE_ROWS), x0:x1]
+    weights = _pixel_weights(n, side, strip.shape[0])
     out = []
-    for c in range(3):
-        cum = np.cumsum(
-            np.bincount(strip[:, :, c].ravel(), weights=pix_w, minlength=256)
-        )
+    for c in rgb:
+        cum = np.cumsum(np.bincount(strip[:, :, c].ravel(), weights=weights, minlength=256))
         out.append(float(np.searchsorted(cum, cum[-1] / 2.0)))
     return out
 
 
-def _median_half_std(rgb_bytes, width, height, x0, x1, side):
-    """Pure-python twin of _median_half_np: every-4th-row/column samples,
-    each carrying its column's profile weight (_profile_weight(_col_t)).
-    Same profile and orientation rule as the numpy path. Slow; runs only
-    if numpy is unavailable."""
+@functools.lru_cache(maxsize=4)
+def _column_groups(n, side):
+    """{weight step: [column, ...]} of the columns the plain-Python path reads."""
+    groups = collections.defaultdict(list)
+    ts = _col_t(n, side)
+    for x in range(0, n, max(1, n // STD_COLS)):
+        groups[max(1, round(_profile_weight(ts[x]) * STD_WEIGHT_STEPS))].append(x)
+    return dict(groups)
+
+
+def _median_half_std(pixels, width, height, x0, x1, side, bpp, rgb):
+    """Pure-python twin of _median_half_np (same profile and orientation).
+    Columns are cut out with slices and counted by Counter, both in C: a loop
+    over the pixels took 400 ms per frame."""
     n = x1 - x0
     if n <= 0:
         return [0.0, 0.0, 0.0]
-    weights = [_profile_weight(t) for t in _col_t(n, side)]
-    step = 4
-    rs, gs, bs = [], [], []
-    for y in range(0, height, step):
-        row = y * width * 3
-        for x in range(x0, x1, step):
-            base = row + x * 3
-            w = weights[x - x0]
-            rs.append((rgb_bytes[base], w))
-            gs.append((rgb_bytes[base + 1], w))
-            bs.append((rgb_bytes[base + 2], w))
-
-    def weighted_median(pairs):
-        pairs.sort(key=lambda p: p[0])
-        half = sum(w for _, w in pairs) / 2.0
-        acc = 0.0
-        for v, w in pairs:
-            acc += w
+    stride = width * bpp
+    step = stride * max(1, height // STD_ROWS)
+    end = height * stride
+    out = []
+    for c in rgb:
+        histogram = collections.Counter()
+        for weight, columns in _column_groups(n, side).items():
+            data = b"".join([pixels[(x0 + x) * bpp + c:end:step] for x in columns])
+            for value, count in collections.Counter(data).items():
+                histogram[value] += count * weight
+        half = sum(histogram.values()) / 2.0
+        acc = 0
+        for value in sorted(histogram):
+            acc += histogram[value]
             if acc >= half:
-                return float(v)
-        return float(pairs[-1][0])  # float-sum safety net
+                break
+        out.append(float(value))
+    return out
 
-    return [weighted_median(rs), weighted_median(gs), weighted_median(bs)]
 
+def measure_pair(pixels, width, height, bpp=3, rgb=(0, 1, 2)):
+    """Raw (left, right) colors of one frame: weighted medians + glow lift.
 
-def _region_color(rgb_bytes, width, height, x0, x1, side):
-    """Weighted median color of columns [x0, x1) plus the unconditional
-    glow floor. `side` ("left"/"right") says which end of the half faces
-    the screen edge - it orients the t mapping (see _col_t)."""
+    left = columns [0, width//2); right = columns [width//2, width) (odd
+    width: right keeps the remainder). `pixels`: packed rows of bpp-byte
+    pixels, `rgb` the offsets of R, G and B in one."""
+    half = width // 2
+    sides = (0, half, "left"), (half, width, "right")
     if np is not None:
-        arr = np.frombuffer(rgb_bytes, dtype=np.uint8).reshape(height, width, 3)
-        raw = _median_half_np(arr, x0, x1, side)
-    else:
-        raw = _median_half_std(rgb_bytes, width, height, x0, x1, side)
-    return _glow_lift(raw)
+        arr = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, bpp)
+        return [_glow_lift(_median_half_np(arr, *side, rgb)) for side in sides]
+    return [_glow_lift(_median_half_std(pixels, width, height, *side, bpp, rgb))
+            for side in sides]
+
+
+def smooth_pair(raw, state):
+    """One EMA step toward the raw colors; integer (R,G,B) tuples.
+
+    state: dict, mutated in place. Keys: "alpha" (float, default 0.3),
+    "prev_left"/"prev_right" (float triples from the previous call). The
+    first call on a fresh state returns the raw colors."""
+    alpha = float(state.get("alpha", 0.3))
+    out = []
+    for key, color in zip(("prev_left", "prev_right"), raw):
+        prev = state.get(key) or color
+        cur = [alpha * float(c) + (1.0 - alpha) * p for c, p in zip(color, prev)]
+        state[key] = cur
+        out.append(tuple(max(0, min(255, int(round(c)))) for c in cur))
+    return tuple(out)
 
 
 def sample_pair(rgb_bytes, width, height, state):
-    """Return smoothed (left, right) weighted median colors as integer
-    (R,G,B) tuples.
-
-    left = weighted median of columns [0, width//2); right = of columns
-    [width//2, width) (odd width: left keeps width//2, right the
-    remainder). Within each half the column weight runs piecewise-linear
-    from the screen center (t=0, weight WEIGHT_MID) to full weight at
-    PEAK_POS and back down to WEIGHT_EDGE at the screen edge (t=1), so
-    each side leans toward the peak-zone color, not the edge. A raw
-    median below the glow floor is scaled up first (see _glow_lift).
-
-    rgb_bytes: packed RGB, row-major, width*height*3 bytes.
-    state: dict, mutated in place. Keys: "alpha" (float, default 0.3),
-    "prev_left"/"prev_right" (float triples from the previous call).
-    First call on a fresh state returns the raw (glow-lifted) medians.
-    """
+    """Smoothed (left, right) colors of one packed RGB frame."""
     expected = width * height * 3
     if len(rgb_bytes) != expected:
         raise ValueError(
             f"buffer is {len(rgb_bytes)} bytes, expected {expected} "
             f"for {width}x{height} RGB"
         )
-    half = width // 2
-    left_raw = _region_color(rgb_bytes, width, height, 0, half, "left")
-    right_raw = _region_color(rgb_bytes, width, height, half, width, "right")
+    return smooth_pair(measure_pair(rgb_bytes, width, height), state)
 
-    alpha = float(state.get("alpha", 0.3))
 
-    def smooth(key, raw):
-        prev = state.get(key)
-        if prev is None:
-            cur = [float(c) for c in raw]
-        else:
-            cur = [alpha * float(c) + (1.0 - alpha) * p for c, p in zip(raw, prev)]
-        state[key] = cur
-        return tuple(max(0, min(255, int(round(c)))) for c in cur)
+class Screen:
+    """Where the frames come from: direct Wayland capture, or grim while that
+    is not possible. ARENA_CAPTURE=grim forces grim. Use from one thread."""
 
-    return smooth("prev_left", left_raw), smooth("prev_right", right_raw)
+    def __init__(self):
+        self._direct = None
+        self._retry_at = 0.0
+        self._raw = None      # colors of the last frame
+        self._reported = None
+
+    def _report(self, text):
+        if text != self._reported:
+            self._reported = text
+            print("screen capture: %s" % text, file=sys.stderr)
+
+    def _measure(self, timeout):
+        if os.environ.get("ARENA_CAPTURE") != "grim" and time.monotonic() >= self._retry_at:
+            try:
+                if self._direct is None:
+                    self._direct = wlcapture.WaylandCapture()
+                    self._raw = None
+                frame = self._direct.grab(timeout)
+                self._report("direct (Wayland)")
+                if frame is not None:
+                    pixels, width, height, rgb = frame
+                    self._raw = measure_pair(pixels, width, height, 4, rgb)
+                if self._raw is not None:
+                    return self._raw  # unchanged screen: same colors
+            except Exception as exc:
+                # Usually a CaptureError. Anything else is a bug or a missing
+                # feature there, and grim still works: keep the lights on.
+                self.close()
+                self._retry_at = time.monotonic() + DIRECT_RETRY_S
+                self._report("grim (%s)" % (exc if isinstance(exc, wlcapture.CaptureError)
+                                            else "%s: %s" % (type(exc).__name__, exc)))
+        width, height, pixels = parse_ppm(capture_ppm())
+        return measure_pair(pixels, width, height)
+
+    def sample(self, state, timeout):
+        """Smoothed (left, right) colors now. Waits up to `timeout` s for the
+        screen to change; a still screen keeps moving the EMA to its colors."""
+        return smooth_pair(self._measure(timeout), state)
+
+    def close(self):
+        if self._direct is not None:
+            self._direct.close()
+            self._direct = None
 
 
 def parse_ppm(data):
@@ -348,13 +395,15 @@ def main(argv):
             return 1
         print("PASS case 3: thin bright edge slivers do not hijack a dark screen")
 
-        # Case 4 (glow floor): a dim uniform color lifts to max channel 90
-        # (one factor, hue kept); pure black stays black; a color at or
-        # above 90 max channel is untouched (including exactly 90).
+        # Case 4 (glow lift): a dim uniform color lifts to max channel 90
+        # (one factor, hue kept); below the knee (30) the lift fades out down
+        # to pure black; a color at or above 90 is untouched.
         w4, h4 = 300, 20
         cases4 = [
             (b"\x0a\x14\x1e", (30, 60, 90)),    # (10, 20, 30) x3 -> (30, 60, 90)
             (b"\x00\x00\x00", (0, 0, 0)),       # pure black stays black
+            (b"\x01\x00\x00", (3, 0, 0)),       # next to black: no jump to 90
+            (b"\x00\x0f\x00", (0, 45, 0)),      # half way up the knee
             (b"\x64\x32\x14", (100, 50, 20)),   # max 100 >= 90: untouched
             (b"\x5a\x5a\x5a", (90, 90, 90)),    # max exactly 90: untouched
         ]
@@ -365,7 +414,7 @@ def main(argv):
                 print(f"FAIL case 4: pixel={px!r} got left={left} right={right}", file=sys.stderr)
                 print(f"expected both halves {want}", file=sys.stderr)
                 return 1
-        print("PASS case 4: glow floor lifts dim colors to 90, black stays black, >= 90 untouched")
+        print("PASS case 4: dim colors lift to 90, near-black fades to black, >= 90 untouched")
 
         # Case 5 (profile unit check): WEIGHT_MID at the center (t=0),
         # WEIGHT_PEAK at PEAK_POS (t=0.9), WEIGHT_EDGE at the edge (t=1).
@@ -424,11 +473,10 @@ def main(argv):
 
     if "--once" in argv:
         try:
-            width, height, rgb = parse_ppm(capture_ppm())
+            left, right = Screen().sample({}, 1.0)
         except (RuntimeError, ValueError, OSError) as exc:
             print(f"capture failed: {exc}", file=sys.stderr)
             return 1
-        left, right = sample_pair(rgb, width, height, {"alpha": 0.3})
         print(f"left {left[0]},{left[1]},{left[2]}")
         print(f"right {right[0]},{right[1]},{right[2]}")
         return 0
