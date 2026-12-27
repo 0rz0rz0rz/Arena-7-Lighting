@@ -10,6 +10,7 @@ commands. Nothing here touches the real config, presets or /dev.
 
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -355,6 +356,24 @@ class TestProbeAndDryRun(HelperTestBase):
         self.assertEqual(rc, 0)
         self.assertEqual(res["config"]["zones"][3]["style"], "breath")
         self.assertEqual(self.read_cfg()["zones"][3]["style"], "breath")
+
+
+class TestIcons(unittest.TestCase):
+    def test_icon_names_exist(self):
+        # Noctalia logs a warning on every redraw for a name it does not know.
+        core = os.path.join(HELPER_DIR, "..", "..", "arena-7-lighting")
+        with open(os.path.join(core, "host", "web", "fonts", "tabler-map.json")) as fh:
+            known = json.load(fh)
+        used = set()
+        for name in ("bar.luau", "panel.luau", "plugin.toml"):
+            with open(os.path.join(HELPER_DIR, name)) as fh:
+                for line in fh:
+                    if re.search(r"glyph|^icon", line):
+                        used.update(re.findall(r'"([a-z][a-z0-9-]*)"', line))
+        used -= {"ghost", "sm", "ambient", "cycle", "off", "center", "running", "primary",
+                 "on_surface_variant", "preset-delete"}  # other strings on those lines
+        self.assertIn("bulb", used)
+        self.assertEqual({n for n in used if n not in known}, set())
 
 
 class TestCliContract(HelperTestBase):

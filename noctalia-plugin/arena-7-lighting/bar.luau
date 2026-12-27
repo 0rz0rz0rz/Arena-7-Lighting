@@ -4,7 +4,7 @@
 
 local function refresh()
   barWidget.setTooltip("Open Arena 7 Lighting")
-  barWidget.render(ui.row({ gap = 6, align = "center" }, { ui.glyph({ name = "lightbulb" }) }))
+  barWidget.render(ui.row({ gap = 6, align = "center" }, { ui.glyph({ name = "bulb" }) }))
 end
 
 function update()

@@ -4,7 +4,7 @@ version = "0.2.0"
 plugin_api = 43
 author = "0rz0rz0rz"
 license = "MIT"
-icon = "lightbulb"
+icon = "bulb"
 description = "Control the Arena 7 speaker lighting: per-zone styles and colors, global brightness, presets and the ambient service."
 # Every command the plugin runs (community rule): the helper is python3; the daemon is managed via systemctl.
 dependencies = ["python3", "systemctl"]
