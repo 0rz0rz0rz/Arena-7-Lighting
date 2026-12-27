@@ -1,141 +1,128 @@
 # Arena 7 Lighting
 
-SteelSeries Arena 7 speaker lighting for Linux. The speakers mirror your
-screen — each side samples the matching half of the display, weighted from
-the screen center toward a peak 10% in from the edge — or run per-zone styles
-(Static color, Color cycle, Breathing, Off) on the four zones: left base,
-left rear, right base, right rear. There is no black-bar or border recognition.
-A vividness setting makes grey desktops more colorful.
-Dim scenes are brightened so they still light the room, very dark ones fade
-evenly down to a dim neutral grey glow, and only zones set to Off go dark.
-Everything is driven by one config file
-(`~/.config/arena-7-lighting/config.json`); the daemon hot-reloads it, so
-changes from any control surface below reach the lights within about a second.
-The lights fade out while the screen is locked or the computer sleeps (can be
-switched off).
-
-## Screenshots
+Lighting for SteelSeries Arena 7 speakers on Linux. The speakers follow the colors of your screen, each side its own
+half, or run a style per zone.
 
 <table>
   <tr>
-    <td valign="top"><img src="docs/screenshots/standalone-webview.png" alt="Control window with every zone on Ambient" width="270"></td>
-    <td valign="top"><img src="docs/screenshots/standalone-color.png" alt="Control window editing a static color" width="270"></td>
-    <td valign="top"><img src="docs/screenshots/plugin-panel.png" alt="Noctalia plugin panel" width="270"></td>
+    <td valign="top"><img src="docs/screenshots/app.webp" alt="App window with every zone on Ambient" width="210"></td>
+    <td valign="top"><img src="docs/screenshots/app-color.webp" alt="App window editing a static color" width="210"></td>
+    <td valign="top"><img src="docs/screenshots/app-settings.webp" alt="App window with the global settings and presets" width="210"></td>
+    <td valign="top"><img src="noctalia-plugin/arena-7-lighting/screenshot.webp" alt="Panel of the Noctalia plugin" width="210"></td>
   </tr>
   <tr>
-    <td align="center">Control window / AppImage</td>
-    <td align="center">Editing one zone's color</td>
-    <td align="center">Noctalia plugin panel</td>
+    <td align="center">App window</td>
+    <td align="center">One zone's color</td>
+    <td align="center">Settings and presets</td>
+    <td align="center">Noctalia plugin</td>
   </tr>
 </table>
 
-Three ways to run it, plus tests and requirements below.
+- **Four zones**, left and right, base and rear, each with its own style: Ambient (follows the screen), Static color,
+  Color cycle, Breathing or Off.
+- **Live drawing** of the speakers in the colors they have right now. Click a light to edit it, or let it blink on the
+  real speaker with **Identify**.
+- **Fades out** while the screen is locked or the computer sleeps. This can be switched off.
+- **Vividness** makes Ambient more colorful on dark or grey desktops.
+- **Presets**, and favorite and recent colors.
+- **Private**: Ambient reduces each picture to two colors in memory. Nothing is saved or sent.
 
-## (a) Core daemon + control window
+## Setup
 
-The daemon (`arena-7-lighting/ambient.py`) renders the lights; the control
-window (`arena-7-lighting/main.py`) is a PySide6 WebEngine view of the shared
-Luau UI the Noctalia plugin uses, themed by Noctalia. Details:
-[arena-7-lighting/README.md](arena-7-lighting/README.md).
+**1. Allow access to the speakers.** Every way to run this needs this udev rule once, with **sudo**. Afterwards unplug
+the speakers' USB cable and plug it back in.
 
-One-time setup, from a checkout of this repo:
-
-- **Grant hidraw access** (**sudo**), then unplug and replug the USB cable:
-
-  ```
-  sudo cp arena-7-lighting/70-arena-7-lighting.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
-  ```
-
-- **Install the daemon autostart** (systemd user service; `__ARENA_DIR__` is
-  replaced with this checkout's path):
-
-  ```
-  mkdir -p ~/.config/systemd/user && sed "s|__ARENA_DIR__|$PWD/arena-7-lighting|" arena-7-lighting/arena-7-lighting.service > ~/.config/systemd/user/arena-7-lighting.service && systemctl --user daemon-reload && systemctl --user enable arena-7-lighting.service
-  ```
-
-- **Open the control window**:
-
-  ```
-  python3 arena-7-lighting/main.py
-  ```
-
-## (b) Noctalia plugin
-
-A Noctalia panel + bar widget (`noctalia-plugin/arena-7-lighting/`, id
-`0rz0rz0rz/arena-7-lighting`) with the same controls: all-zones row, a live
-drawing of the speakers with a zone editor, global sliders, presets, start/stop. Needs Noctalia 5.4 or
-newer (plugin API 43), `python3` and the one-time udev rule from (a); without
-the rule the panel offers the command for it. What it runs, reads and writes:
-[noctalia-plugin/arena-7-lighting/README.md](noctalia-plugin/arena-7-lighting/README.md).
-
-The plugin folder is complete on its own: `arena_core/`, the udev rule and the
-license are copies made by `tools/sync_plugin_core.py` (run it after changing
-the daemon; a test checks them). If the systemd service from (a) is installed,
-the plugin controls that. Otherwise it runs its own copy of the daemon, which
-ends with Noctalia, and "Start on login" becomes "Start with Noctalia".
-
+```sh
+echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1a00", GROUP="input", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-arena-7-lighting.rules
+sudo udevadm control --reload
 ```
-noctalia plugins lint noctalia-plugin/arena-7-lighting
-noctalia msg plugins source add arena-7-lighting path /path/to/this/repo/noctalia-plugin
+
+If you installed the older `99-arena-rgb.rules` and it works for you, you can keep it.
+
+**2. Pick one way to run it:**
+
+| | For | Lights start by themselves |
+| --- | --- | --- |
+| [AppImage](#appimage) | Any desktop, nothing to install | No, press **Start** |
+| [Noctalia plugin](#noctalia-plugin) | Noctalia users: panel and bar icon | With Noctalia, if you switch it on |
+| [From a checkout](#from-a-checkout) | Running from source, with an optional systemd service | At login, with the service |
+
+All of them use the same settings in `~/.config/arena-7-lighting/`, and a change reaches the lights within about a
+second.
+
+### AppImage
+
+Download the newest `Arena-7-Lighting-…-x86_64.AppImage` from the
+[releases page](https://github.com/0rz0rz0rz/Arena-7-Lighting/releases), make it executable and run it.
+
+- The lights stay on after you close the window; the next window finds them again.
+- After an update, press **Stop** and then **Start** once, so that the new version takes over.
+- It controls the same lights as the Noctalia plugin: **Stop** in one also stops the other's.
+- Do not use it together with the systemd service below. Both would write to the speakers at the same time.
+
+### Noctalia plugin
+
+Needs Noctalia 5.4 or newer (plugin API 43) and `python3` 3.11 or newer. The path to your checkout must not contain
+spaces here, because `noctalia msg` splits it there:
+
+```sh
+git clone https://github.com/0rz0rz0rz/Arena-7-Lighting.git ~/Arena-7-Lighting
+noctalia msg plugins source add arena-7-lighting path ~/Arena-7-Lighting/noctalia-plugin
 noctalia msg plugins enable 0rz0rz0rz/arena-7-lighting
 ```
 
-Then add the **Arena 7 Lighting** widget to a bar (Noctalia Settings → Bar)
-and click it (scroll for brightness, right click for lights off and on), or toggle the panel from a terminal:
+Then add the **Arena 7 Lighting** widget to a bar (Noctalia Settings → Bar). Click it for the panel, scroll for the
+brightness, right click to switch the lights off and on.
 
-```
-noctalia msg panel-toggle 0rz0rz0rz/arena-7-lighting:main
-```
+The plugin runs the lights itself, and they end with Noctalia. If the systemd service below is installed, it controls
+that instead. Usage, and everything it runs, reads and writes:
+[plugin README](noctalia-plugin/arena-7-lighting/README.md).
 
-## (c) Standalone AppImage
+### From a checkout
 
-For people without Noctalia: `Arena-7-Lighting-0.4.0-x86_64.AppImage` from the
-[releases page](https://github.com/0rz0rz0rz/Arena-7-Lighting/releases) bundles
-the control window (WebEngine + shared UI) and the daemon. Make it executable
-and run it. To build it yourself into `dist/`:
+Needs `python3`, PySide6 with WebEngine, and `lupa`:
 
-```
-bash appimage/build-appimage.sh
+```sh
+python3 arena-7-lighting/main.py
 ```
 
-It needs the same one-time udev rule from (a) for hidraw access. Inside the
-AppImage there is no systemd unit: with `$APPIMAGE` set, the app runs
-`ambient.py` as a child process that Start/Stop manage. The lights stay on
-after you close the window, and the next window finds that daemon again (its
-pid is in `daemon.pid` beside the config). Nothing starts at login in this
-mode, so the "Start on login" switch is hidden. Check a
-build offscreen with `QT_QPA_PLATFORM=offscreen ./dist/*.AppImage --selftest`
-(renders the window, saves a PNG, prints the theme source).
+The [app README](arena-7-lighting/README.md) explains the controls, the optional systemd service that starts the lights
+at login, the settings files and what to do when something does not work.
 
-## (d) Tests
+## Requirements
 
-From a checkout:
+- SteelSeries Arena 7 speakers, connected by USB (`1038:1a00` in `lsusb`).
+- For Ambient: a Wayland compositor with `ext-image-copy-capture-v1`, which needs little CPU, or `grim`. With several
+  monitors or a rotated one, `grim` is always used.
+- Optional: numpy. Without it the standard library does the same work.
 
+## How Ambient picks its colors
+
+Each side gets the weighted median color of its half of the screen. The weight rises from the center of the screen to a
+peak 10% in from the edge and falls again at the edge. Black bars are not recognized. Dim scenes are brightened so they
+still light the room, and very dark ones fade evenly to a dim grey glow. Only zones set to Off go dark.
+
+## Development
+
+| Path | What it is |
+| --- | --- |
+| `arena-7-lighting/ambient.py` | The daemon: reads the config, captures the screen, writes to the speakers |
+| `arena-7-lighting/main.py`, `host/` | The app window, which runs the plugin's Luau panel |
+| `noctalia-plugin/arena-7-lighting/` | The plugin: panel, bar widget, service entry and helper |
+| `tools/sync_plugin_core.py` | Copies the daemon, the udev rule and the license into the plugin |
+| `appimage/` | Builds the AppImage into `dist/` |
+
+```sh
+python3 tests/run.py                                        # all tests
+python3 tools/sync_plugin_core.py                           # after changing the daemon
+noctalia plugins lint noctalia-plugin/arena-7-lighting      # after changing the plugin
+bash appimage/build-appimage.sh                             # needs network access
+QT_QPA_PLATFORM=offscreen ./dist/Arena-7-Lighting-0.4.1-x86_64.AppImage --selftest
 ```
-python3 tests/run.py
-```
 
-Covers the control window render (offscreen WebEngine: labels, zone editor,
-load errors, zero Lua/console errors), the daemon's write-only-on-change,
-reconnect and capture-timing behaviour, screen capture against a fake
-compositor, vividness, the bar widget, the plugin folder installed on its own, the fade on lock and sleep against a fake system bus, the 5%
-brightness floor, the plugin
-helper (including parallel saves and damaged files), theme resolution from a
-fixture color scheme, and child-mode start/stop/status. Everything is sandboxed: the
-real daemon, config and presets are never touched. Needs `python3`, PySide6
-(with WebEngine) and `lupa`.
-
-## (e) Requirements
-
-- `python3` — daemon, control window and plugin helper.
-- PySide6 (with WebEngine) + `lupa` — control window and tests (bundled inside the AppImage).
-- For Ambient mode: a Wayland compositor with `ext-image-copy-capture-v1`, which
-  is captured directly with little CPU, or `grim`, used for several monitors,
-  rotated screens and other compositors.
-- numpy — optional; the sampler falls back to the standard library.
-- Noctalia 5.4 or newer (plugin API 43) — only for the plugin.
-- The one-time udev rule above (**sudo**) — every run mode needs it.
+The tests need PySide6 with WebEngine and `lupa`. They use temporary folders and stand-ins for the speakers, the
+compositor and the system bus, so your lights, settings and presets are never touched.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

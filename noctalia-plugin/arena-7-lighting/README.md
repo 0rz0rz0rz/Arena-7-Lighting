@@ -11,7 +11,7 @@ side its own half, or run a style per zone: a static color, a color cycle, breat
 | --- | --- |
 | ID | `0rz0rz0rz/arena-7-lighting` |
 | Entries | Bar widget: `bar`; panel: `main`; service: `lights` |
-| Version | `0.4.0` |
+| Version | `0.4.1` |
 | Needs Noctalia | `5.4.0` or newer (plugin API 43) |
 
 ## Requirements
@@ -56,6 +56,10 @@ Press **Start** in the panel, then:
 - **Global**: brightness, update rate (screen captures per second; lower uses less CPU), color speed, vividness, **Fade
   out when locked or asleep** and **Start with Noctalia**, which is off until you switch it on.
 - **Presets** store the whole look under a name.
+
+| One zone's color | Global settings |
+| --- | --- |
+| ![The editor of a zone with a static color, favorites and recent colors](screenshot-color.webp) | ![Sliders for brightness, update rate, color speed and vividness, and two switches](screenshot-global.webp) |
 
 ## Notes
 
