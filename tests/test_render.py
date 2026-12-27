@@ -6,11 +6,13 @@ ARENA_CONFIG_PATH keep the real config untouched; the only daemon call the panel
 a read-only status query.
 """
 
+import json
 import os
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from host_support import HOST_DIR, lupa, sandbox
 
@@ -64,6 +66,20 @@ def painted_colors(app, win, timeout=30.0):
         pause()
 
 
+def close_window(app, win):
+    win.close()  # onClose: drops this session's helper callbacks, stops the frame timer
+    # Let in-flight helper calls finish (they write inside the sandbox) before the process exits.
+    win.scheduler.pool.shutdown(wait=True)
+    win.scheduler.slow_pool.shutdown(wait=True)
+    win.scheduler.io_pool.shutdown(wait=True)
+    win.deleteLater()
+    # Delete the page before Python tears down QApplication, or QtWebEngine crashes at exit.
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
 @unittest.skipIf(lupa is None, "lupa is required for the app UI host")
 class RenderTests(unittest.TestCase):
     @classmethod
@@ -75,6 +91,7 @@ class RenderTests(unittest.TestCase):
 
         from PySide6.QtWidgets import QApplication
 
+        cls.app_window = app_window
         cls.app = QApplication.instance() or QApplication([])
         cls.win = app_window.AppWindow()
         cls.win.resize(1000, 760)
@@ -90,17 +107,7 @@ class RenderTests(unittest.TestCase):
         win = getattr(cls, "win", None)
         if win is None:
             return
-        win.close()  # onClose: drops this session's helper callbacks, stops the frame timer
-        # Let in-flight helper calls finish (they write inside the sandbox) before the process exits.
-        win.scheduler.pool.shutdown(wait=True)
-        win.scheduler.slow_pool.shutdown(wait=True)
-        win.scheduler.io_pool.shutdown(wait=True)
-        win.deleteLater()
-        # Delete the page before Python tears down QApplication, or QtWebEngine crashes at exit.
-        from PySide6.QtCore import QCoreApplication, QEvent
-
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        cls.app.processEvents()
+        close_window(cls.app, win)
         cls.win = None
 
     def test_labels_visible(self):
@@ -115,6 +122,62 @@ class RenderTests(unittest.TestCase):
     def test_page_not_blank(self):
         colors = painted_colors(self.app, self.win)
         self.assertGreater(len(colors), 3, "the page looks blank (%d sampled colors)" % len(colors))
+
+    def test_picking_a_zone_shows_only_the_controls_of_its_style(self):
+        def pick(zone, style):
+            js(self.win, """(() => {
+                document.querySelector('[data-key="zone:%d"]').click(); return 1 })()""" % zone)
+            pause(300)
+            js(self.win, """(() => { const s = document.querySelector('[data-key="style:%d"]');
+                s.selectedIndex = %d; s.dispatchEvent(new Event('change')); return 1 })()""" % (zone, style))
+            pause(500)
+            return js(self.win, """[!!document.querySelector('.picker'),
+                !!document.querySelector('[data-key="slider:hue:%d"]')].join()""" % zone)
+
+        self.assertEqual(pick(2, 1), "true,false")   # static: color only
+        self.assertEqual(pick(2, 2), "false,true")   # cycle: hue only
+        self.assertEqual(pick(2, 0), "false,false")  # ambient: neither
+        self.assertEqual(self.win.host.errors, [])
+
+    def preset(self, action, name=""):
+        js(self.win, """(() => {
+            const input = document.querySelector('[data-key^="preset-name"]');
+            if (%r) { input.value = %r; input.dispatchEvent(new Event('input')); }
+            const b = document.querySelector('[data-key="preset-%s"]'); b.click(); return 1 })()"""
+           % (name, name, action))
+        pause(400)
+        path = os.path.join(os.path.dirname(os.environ["ARENA_CONFIG_PATH"]), "presets.json")
+        with open(path) as fh:
+            return json.load(fh)
+
+    def test_replacing_and_deleting_a_preset_need_a_second_click(self):
+        self.assertEqual(list(self.preset("save", "Look")), ["Look"])
+        before = self.preset("save", "Look")  # asks only
+        self.assertIn("Replace?", js(self.win, "document.body.innerText"))
+        self.assertEqual(before, self.preset("save"))
+        self.assertNotIn("Replace?", js(self.win, "document.body.innerText"))
+        self.assertEqual(list(self.preset("delete")), ["Look"])
+        self.assertEqual(self.preset("delete"), {})
+
+    def test_changes_made_elsewhere_show_up(self):
+        path = os.environ["ARENA_CONFIG_PATH"]
+        with open(path) as fh:
+            cfg = json.load(fh)
+        cfg["global"]["brightness"] = 37
+        with open(path, "w") as fh:
+            json.dump(cfg, fh)
+        wait_for_text(self.app, self.win, "37%", timeout=8)
+
+    def test_failed_load_shows_the_error_and_a_retry(self):
+        with patch.dict(os.environ, {"ARENA_CONFIG_PATH": "/dev/null/config.json"}):
+            fresh = self.app_window.AppWindow()
+            try:
+                fresh.show()
+                shown = wait_for_text(self.app, fresh, "Try again", timeout=15)
+                self.assertNotIn("Loading", shown)
+                self.assertIn("/dev/null", shown)
+            finally:
+                close_window(self.app, fresh)
 
 
 if __name__ == "__main__":

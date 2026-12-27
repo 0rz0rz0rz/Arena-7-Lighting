@@ -12,7 +12,7 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QMainWindow
 
-# Plain imports from the host dir, like gui.py does for ambient.py (the hyphen in the package name
+# Plain imports from the host dir (the hyphen in the package name
 # blocks a package import; the host modules import each other flat).
 HOST_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "host")
 if HOST_DIR not in sys.path:
@@ -26,6 +26,17 @@ from theme import Theme  # noqa: E402
 
 WEB_DIR = os.path.join(HOST_DIR, "web")
 TITLE = "Arena 7 Lighting"
+FRAME_TICK_MS = 250  # the panel only counts time for its 3 s status poll; 60 ticks/s would be wasted CPU
+
+# Added to the theme's CSS because the web renderer is vendored verbatim. "#root" outranks style.css, which
+# loads later: window margins (a Noctalia panel brings its own), and no alpha controls (lights have no alpha).
+APP_CSS = """
+#root { padding: 16px 10px 16px 16px; }
+#root > * > .scroll > .inner { padding-right: 4px !important; }
+#root > * > :not(.scroll) { margin-right: 14px; }
+#root .picker .alpha-row .label, #root .picker .alpha-row input[type=range] { display: none; }
+#root .picker .hex { flex: 1; }
+"""
 
 
 class Page(QWebEnginePage):
@@ -98,7 +109,7 @@ class AppWindow(QMainWindow):
         self.view.page().setWebChannel(self.channel)
 
         self.theme = Theme(QApplication.palette, self)
-        self.theme.changed.connect(self.bridge.themeCss.emit)
+        self.theme.changed.connect(self.send_css)
 
         self.scheduler = QtScheduler(self)
         self.host = LuaHost(shared_ui_dir(), on_render=self.bridge.send_tree, on_error=self.on_lua_error)
@@ -108,11 +119,10 @@ class AppWindow(QMainWindow):
         options.update(app_options or {})
         self.host.start("panel.luau", options, self.api.globals())
 
-        # panel.luau's onFrameTick accumulates deltaMs and acts every 3 s, so the timer runs continuously
-        # while the panel wants frame ticks (Umbriel's UI re-arms its own timer per frame; Arena's doesn't).
+        # Runs while the panel wants frame ticks (Umbriel's UI re-arms its own timer per frame; Arena's doesn't).
         self.frame_timer = QTimer(self)
-        self.frame_timer.setInterval(16)
-        self.frame_timer.timeout.connect(lambda: self.host.call("onFrameTick", 16))
+        self.frame_timer.setInterval(FRAME_TICK_MS)
+        self.frame_timer.timeout.connect(lambda: self.host.call("onFrameTick", FRAME_TICK_MS))
 
         self.view.load(Page.HOME)
 
@@ -120,8 +130,11 @@ class AppWindow(QMainWindow):
         self.host._print_error(error)
 
     # ------------------------------------------------------------------ bridge callbacks
+    def send_css(self, css):
+        self.bridge.themeCss.emit(css + APP_CSS)
+
     def on_ready(self):
-        self.bridge.themeCss.emit(self.theme.css)
+        self.send_css(self.theme.css)
         if not getattr(self, "_opened", False):
             self._opened = True
             self.host.call("onOpen")

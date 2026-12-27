@@ -4,8 +4,8 @@
 Mirrors Umbriel-Settings' app.py: QApplication -> single-instance guard -> window icon -> AppWindow
 -> show -> signal handling -> exec. Never starts or stops the daemon: the panel only queries status.
 
---selftest keeps the old gui.py interface: render offscreen (QT_QPA_PLATFORM=offscreen), wait for
-the panel labels, save a PNG to $ARENA_SELFTEST_OUT (default /tmp/opencode/arena-selftest.png),
+--selftest: render offscreen (QT_QPA_PLATFORM=offscreen), wait for
+the panel labels, save a PNG to $ARENA_SELFTEST_OUT (default arena-selftest.png in the temp dir),
 print the path and the resolved theme source, exit 0 without the event loop. Reused by the
 AppImage check (plan step 8).
 """
@@ -13,10 +13,11 @@ AppImage check (plan step 8).
 import argparse
 import os
 import sys
+import tempfile
 import time
 import traceback
 
-# Plain imports from this dir, the way gui.py imported ambient.py (the hyphen blocks package import).
+# Plain imports from this dir (the hyphen in its name blocks a package import).
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 if PKG_DIR not in sys.path:
     sys.path.insert(0, PKG_DIR)
@@ -29,7 +30,7 @@ from PySide6.QtGui import QIcon  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APP_NAME = "Arena 7 Lighting"
-SELFTEST_PNG_DEFAULT = "/tmp/opencode/arena-selftest.png"
+SELFTEST_PNG_DEFAULT = os.path.join(tempfile.gettempdir(), "arena-selftest.png")
 LABELS = ("Left base", "Global", "Presets", "Arena 7 Lighting")
 
 
@@ -138,7 +139,7 @@ def run():
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
-    app.setDesktopFileName("arena-7-lighting")  # Wayland app id, no install needed (gui.py's line)
+    app.setDesktopFileName("arena-7-lighting")  # Wayland app id, no install needed
     # A launcher's activation token lets the running window take the focus on Wayland.
     server = instance.claim({"token": os.environ.get("XDG_ACTIVATION_TOKEN", "")})
     if server is None:

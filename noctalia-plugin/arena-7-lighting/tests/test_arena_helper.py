@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -125,6 +126,29 @@ class TestState(HelperTestBase):
         self.assertEqual(res["config"], cfg)
 
 
+class TestDamagedConfig(HelperTestBase):
+    def test_copy_is_kept_and_the_user_told(self):
+        damaged = '{"version": 2 "zones": []}'
+        with open(self.cfg_path, "w") as fh:
+            fh.write(damaged)
+        rc, res = self.run_cmd("state")
+        self.assertEqual(rc, 0)
+        self.assertIn("config.json.damaged", res["warning"])
+        self.run_cmd("set-zone", {"zone": 0, "style": "off"})
+        self.assertIsNone(self.run_cmd("state")[1]["warning"])
+        with open(self.cfg_path + ".damaged") as fh:
+            self.assertEqual(fh.read(), damaged)
+
+
+    def test_poll_ignores_a_half_saved_file(self):
+        with open(self.cfg_path, "w") as fh:
+            fh.write('{"version": 2, "glo')
+        rc, res = self.run_cmd("service", {"action": "status"})
+        self.assertEqual(rc, 0)
+        self.assertIsNone(res["config"])
+        self.assertFalse(os.path.exists(self.cfg_path + ".damaged"))
+
+
 class TestSetZone(HelperTestBase):
     def test_set_zone_ok(self):
         rc, res = self.run_cmd("set-zone", {"zone": 1, "style": "static",
@@ -185,6 +209,42 @@ class TestSetGlobal(HelperTestBase):
         self.assertEqual(g["brightness"], 40)
 
 
+    def test_autostart_switches_the_service(self):
+        for wanted, action in ((True, "enable"), (False, "disable")):
+            rc, res = self.run_cmd("set-global", {"autostart": wanted})
+            self.assertEqual(rc, 0)
+            self.assertEqual(self.systemctl.calls[-1],
+                             ["systemctl", "--user", action, "arena-7-lighting.service"])
+            self.assertEqual(res["config"]["global"]["autostart"], wanted)
+
+    def test_failed_autostart_is_reported_and_not_saved(self):
+        with mock.patch.object(helper, "run_service_command",
+                               return_value=(1, "unit not found")):
+            rc, res = self.run_cmd("set-global", {"autostart": True})
+        self.assertEqual(rc, 1)
+        self.assertIn("unit not found", res["error"])
+        self.assertFalse(self.run_cmd("state")[1]["config"]["global"]["autostart"])
+
+
+class TestParallelSaves(HelperTestBase):
+    def test_no_change_is_lost(self):
+        def work(zone):
+            for hue in range(1, 21):
+                req = os.path.join(self.tmp.name, "req-%d" % zone)
+                with open(req, "w") as fh:
+                    json.dump({"zone": zone, "hue_offset": hue}, fh)
+                results.append(helper.run(["set-zone", "--request", req,
+                                           "--response", req + ".res"]))
+        results = []
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertTrue(all(json.loads(r)["ok"] for r in results))
+        self.assertEqual([z["hue_offset"] for z in self.read_cfg()["zones"]], [20] * 4)
+
+
 class TestQuickAll(HelperTestBase):
     def test_quick_all_off(self):
         rc, res = self.run_cmd("quick-all", {"style": "off"})
@@ -224,6 +284,23 @@ class TestPresets(HelperTestBase):
         rc, res = self.run_cmd("preset-delete", {"name": "Movie"})
         self.assertEqual(rc, 1)
         self.assertFalse(res["ok"])
+
+    def test_damaged_file_is_never_overwritten(self):
+        damaged = '{"Movie": {"version": 2}, oops'
+        with open(self.presets_file, "w") as fh:
+            fh.write(damaged)
+        rc, res = self.run_cmd("preset-save", {"name": "New"})
+        self.assertEqual(rc, 1)
+        self.assertIn("presets.json", res["error"])
+        with open(self.presets_file) as fh:
+            self.assertEqual(fh.read(), damaged)
+
+    def test_apply_keeps_the_login_setting(self):
+        self.run_cmd("preset-save", {"name": "Look"})  # saved with autostart off
+        self.run_cmd("set-global", {"autostart": True})
+        rc, res = self.run_cmd("preset-apply", {"name": "Look"})
+        self.assertEqual(rc, 0)
+        self.assertTrue(res["config"]["global"]["autostart"])
 
     def test_save_needs_name(self):
         rc, res = self.run_cmd("preset-save", {"name": "  "})
@@ -288,6 +365,15 @@ class TestCliContract(HelperTestBase):
         self.assertEqual(rc, 1)
         with open(res_path) as fh:
             self.assertFalse(json.load(fh)["ok"])
+
+    def test_null_request(self):
+        rc, res = self.run_cmd("state")
+        req_path = os.path.join(self.tmp.name, "null.json")
+        res_path = os.path.join(self.tmp.name, "res.json")
+        with open(req_path, "w") as fh:
+            fh.write("null")
+        rc = helper.main(["state", "--request", req_path, "--response", res_path])
+        self.assertEqual(rc, 1)
 
     def test_unreadable_request(self):
         res_path = os.path.join(self.tmp.name, "res.json")

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +47,40 @@ class ChildModeTests(unittest.TestCase):
 
             result = call_service(self.mod, self.root, "status")
             self.assertEqual(result["state"], "stopped")
+
+
+    def test_reopened_app_controls_the_daemon_left_running(self):
+        with patch.dict(os.environ, {"APPIMAGE": "/tmp/arena-test.AppImage",
+                                     "ARENA_CHILD_CMD": str(self.script)}):
+            call_service(self.mod, self.root, "start")
+            pid = wait_for_pid(self.pid_file)
+            first = self.mod._child_proc
+            # The next app window is a new process: no handle, only the pid file. Reap the
+            # child like init would, or it stays a zombie of this test process.
+            reaper = threading.Thread(target=first.wait)
+            reaper.start()
+            mod = load_helper()
+            self.assertEqual(call_service(mod, self.root, "status")["state"], "running")
+            call_service(mod, self.root, "start")
+            self.assertIsNone(mod._child_proc, "a second daemon was started")
+            self.assertTrue(call_service(mod, self.root, "stop")["success"])
+            reaper.join(5)
+            self.assertFalse(pid_alive(pid))
+            self.assertEqual(call_service(mod, self.root, "status")["state"], "stopped")
+
+    def test_stale_pid_file_is_not_trusted(self):
+        # Same pid, another start time: a different process that must not be killed.
+        (self.root / "daemon.pid").write_text("%d 1\n" % os.getpid())
+        with patch.dict(os.environ, {"APPIMAGE": "/tmp/arena-test.AppImage"}):
+            self.assertEqual(call_service(self.mod, self.root, "status")["state"], "stopped")
+            self.assertTrue(call_service(self.mod, self.root, "stop")["success"])
+
+    def test_daemon_that_exits_at_once_is_reported(self):
+        with patch.dict(os.environ, {"APPIMAGE": "/tmp/arena-test.AppImage",
+                                     "ARENA_CHILD_CMD": "sh -c 'exit 1'"}):
+            result = call_service(self.mod, self.root, "start")
+        self.assertFalse(result["ok"])
+        self.assertIn("not found", result["error"])
 
 
 class SystemdModeTests(unittest.TestCase):
