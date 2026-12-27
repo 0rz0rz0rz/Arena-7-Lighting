@@ -89,7 +89,7 @@ noctalia msg panel-toggle 0rz0rz0rz/arena-7-lighting:main
 
 ## (c) Standalone AppImage
 
-For people without Noctalia: `Arena-7-Lighting-0.3.0-x86_64.AppImage` from the
+For people without Noctalia: `Arena-7-Lighting-0.4.0-x86_64.AppImage` from the
 [releases page](https://github.com/0rz0rz0rz/Arena-7-Lighting/releases) bundles
 the control window (WebEngine + shared UI) and the daemon. Make it executable
 and run it. To build it yourself into `dist/`:
