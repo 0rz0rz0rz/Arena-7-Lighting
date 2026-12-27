@@ -4,9 +4,9 @@ SteelSeries Arena 7 speaker lighting for Linux. The speakers mirror your
 screen — each side samples the matching half of the display, weighted from
 the screen center toward a peak 10% in from the edge — or run per-zone styles
 (Static color, Color cycle, Breathing, Off) on the four zones: left base,
-left rear, right base, right rear. There is no black-bar or border recognition;
-a dim non-black scene is lifted to a minimum glow, and even pure black keeps
-lit zones glowing dim neutral grey (only zones set to Off stay dark).
+left rear, right base, right rear. There is no black-bar or border recognition.
+Dim scenes are brightened so they still light the room, very dark ones fade
+evenly down to a dim neutral grey glow, and only zones set to Off go dark.
 Everything is driven by one config file
 (`~/.config/arena-7-lighting/config.json`); the daemon hot-reloads it, so
 changes from any control surface below reach the lights within about a second.
@@ -15,11 +15,13 @@ changes from any control surface below reach the lights within about a second.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/standalone-webview.png" alt="Standalone AppImage" width="320"></td>
-    <td><img src="docs/screenshots/plugin-panel.png" alt="Noctalia plugin panel" width="320"></td>
+    <td valign="top"><img src="docs/screenshots/standalone-webview.png" alt="Control window with every zone on Ambient" width="270"></td>
+    <td valign="top"><img src="docs/screenshots/standalone-color.png" alt="Control window editing a static color" width="270"></td>
+    <td valign="top"><img src="docs/screenshots/plugin-panel.png" alt="Noctalia plugin panel" width="270"></td>
   </tr>
   <tr>
-    <td align="center">Standalone AppImage (webview, Noctalia-themed)</td>
+    <td align="center">Control window / AppImage</td>
+    <td align="center">Editing one zone's color</td>
     <td align="center">Noctalia plugin panel</td>
   </tr>
 </table>
@@ -57,8 +59,8 @@ One-time setup, from a checkout of this repo:
 ## (b) Noctalia plugin
 
 A Noctalia panel + bar widget (`noctalia-plugin/arena-7-lighting/`, id
-`0rz0rz0rz/arena-7-lighting`) with the same controls: quick row, four zone
-cards, global sliders, presets, service start/stop. Needs Noctalia 5.4 or
+`0rz0rz0rz/arena-7-lighting`) with the same controls: all-zones row, speaker
+map with a zone editor, global sliders, presets, service start/stop. Needs Noctalia 5.4 or
 newer (plugin API 43), `python3` and `systemctl` on PATH, and this repo
 checked out — the helper finds the core modules by walking up from the
 plugin directory (override with `ARENA_CORE_DIR`). The same one-time udev
@@ -81,8 +83,10 @@ noctalia msg panel-toggle 0rz0rz0rz/arena-7-lighting:main
 
 ## (c) Standalone AppImage
 
-For people without Noctalia: `dist/Arena-7-Lighting-0.2.0-x86_64.AppImage`
-bundles the control window (WebEngine + shared UI) and the daemon. Rebuild it with:
+For people without Noctalia: `Arena-7-Lighting-0.3.0-x86_64.AppImage` from the
+[releases page](https://github.com/0rz0rz0rz/Arena-7-Lighting/releases) bundles
+the control window (WebEngine + shared UI) and the daemon. Make it executable
+and run it. To build it yourself into `dist/`:
 
 ```
 bash appimage/build-appimage.sh
@@ -90,8 +94,10 @@ bash appimage/build-appimage.sh
 
 It needs the same one-time udev rule from (a) for hidraw access. Inside the
 AppImage there is no systemd unit: with `$APPIMAGE` set, the app runs
-`ambient.py` as a child process — Start/Stop manage that child, and the
-autostart toggle only saves the config flag (no `systemctl enable`). Check a
+`ambient.py` as a child process that Start/Stop manage. The lights stay on
+after you close the window, and the next window finds that daemon again (its
+pid is in `daemon.pid` beside the config). Nothing starts at login in this
+mode, so the "Start on login" switch is hidden. Check a
 build offscreen with `QT_QPA_PLATFORM=offscreen ./dist/*.AppImage --selftest`
 (renders the window, saves a PNG, prints the theme source).
 
@@ -103,9 +109,11 @@ From a checkout:
 python3 tests/run.py
 ```
 
-Covers the control window render (offscreen WebEngine: labels, zero Lua/console
-errors), the daemon's write-only-on-change and reconnect behaviour, the 15%
-brightness floor, the helper `run()` file contract, theme resolution from a
+Covers the control window render (offscreen WebEngine: labels, zone editor,
+load errors, zero Lua/console errors), the daemon's write-only-on-change,
+reconnect and capture-timing behaviour, screen capture against a fake
+compositor, the 5% brightness floor, the plugin
+helper (including parallel saves and damaged files), theme resolution from a
 fixture color scheme, and child-mode start/stop/status. Everything is sandboxed: the
 real daemon, config and presets are never touched. Needs `python3`, PySide6
 (with WebEngine) and `lupa`.
@@ -114,7 +122,9 @@ real daemon, config and presets are never touched. Needs `python3`, PySide6
 
 - `python3` — daemon, control window and plugin helper.
 - PySide6 (with WebEngine) + `lupa` — control window and tests (bundled inside the AppImage).
-- `grim` — screen capture for Ambient mode.
+- For Ambient mode: a Wayland compositor with `ext-image-copy-capture-v1`, which
+  is captured directly with little CPU, or `grim`, used for several monitors,
+  rotated screens and other compositors.
 - numpy — optional; the sampler falls back to the standard library.
 - Noctalia 5.4 or newer (plugin API 43) — only for the plugin.
 - The one-time udev rule above (**sudo**) — every run mode needs it.

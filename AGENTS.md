@@ -4,10 +4,10 @@
 - udev: TAG+=uaccess alone did NOT grant hidraw access here; GROUP="input" MODE="0660" rule is what works.
 - Headless GUI checks: QT_QPA_PLATFORM=offscreen + QWidget.grab() → PNG; no window on user's desktop.
 - Config v1→v2 migration keeps old file as config.json.v1.bak (never overwritten).
-- After editing ambient.py or sampler.py, restart arena-7-lighting.service — the daemon imports both; old code stays in memory until then.
+- After editing ambient.py, sampler.py or wlcapture.py, restart arena-7-lighting.service — the daemon imports them all; old code stays in memory until then.
 - Stale-daemon check: from arena-7-lighting/, `stat -c '%y' ambient.py sampler.py` vs `systemctl --user show arena-7-lighting.service -p ExecMainStartTimestamp` — start older than either mtime means pre-edit code is live (missed twice on 2026-12-22).
-- 50/50 sampler: each half uses weights 0.1 at screen center -> 1.0 at 10% in from the edge -> 0.1 at the edge; no bar/border recognition; the non-black glow floor is unconditional.
-- ROW_STRIDE=4 in the numpy histogram pass: stride-1 measured 68 ms at 2560x1440; stride 4 measured 13.5 ms (2026-12-23, loadavg ~10); keep the 20 ms budget.
+- 50/50 sampler: each half uses weights 0.1 at screen center -> 1.0 at 10% in from the edge -> 0.1 at the edge; no bar/border recognition; the glow lift is unconditional: max channel 30..89 -> 90, below 30 x3 (GLOW_KNEE) so near-black fades instead of flickering (user, 2026-12-27).
+- SAMPLE_ROWS=180 in the sampler (every 8th row at 1440p): ~5 ms per frame with or without numpy (2026-12-27); keep the 20 ms budget.
 - Smoke-test the device with continuous writes (~10 s) before building on single-write probes: one write flushes at exit, a daemon stream does not.
 - `noctalia msg` splits args on whitespace: path sources with spaces truncate; edit `[[plugins.source]]` in ~/.local/state/noctalia/settings.toml instead (cp -p backup to .bak/ first, then `noctalia msg config-reload`).
 - Noctalia panel shows a "Loading…" shell ~1.5-2 s after panel-toggle; wait before grim for a content screenshot.
@@ -19,6 +19,10 @@
 - AppImage child probe: run with the bundled `opt/python3.12/bin/python3.12`; `usr/bin/python3.12` is a bash wrapper (child cmdline starts `/bin/bash`), so argv checks fail.
 - Standalone app = vendored Umbriel-Settings host (`arena-7-lighting/host/`, web renderer verbatim); UI stays `noctalia-plugin/arena-7-lighting/panel.luau` run as the app entry.
 - AppImage bundle: helper sits in `ui_shared/`, `ambient.py` in `arena-7-lighting/` — load_core walks up; entrypoint also exports ARENA_CORE_DIR as fallback.
-- build-appimage.sh copies ambient.py and sampler.py into the bundle: after editing either the AppImage keeps the old copy until rebuilt (bash appimage/build-appimage.sh).
+- build-appimage.sh copies ambient.py, sampler.py and wlcapture.py into the bundle: after editing one the AppImage keeps the old copy until rebuilt (bash appimage/build-appimage.sh).
 - Offscreen WebEngine checks: import app_window before QApplication; teardown pools.shutdown → deleteLater → sendPostedEvents(DeferredDelete) or QtWebEngine crashes at exit.
+- Capture runs on a worker thread in run_loop; never capture on the output loop (it stalls the 60 Hz ticks).
+- Capture = wlcapture.py (ext-image-copy-capture, one persistent session); grim is the fallback (several monitors, rotation, other compositors; ARENA_CAPTURE=grim forces it). Daemon + compositor CPU at 10 fps: 26% vs 77% with grim (2026-12-27, interleaved runs). `grim -s 0.5` is slower than unscaled.
+- App-only look (window margins, hidden alpha controls) lives in APP_CSS in app_window.py; host/web/ stays verbatim.
+- The AppImage's bundled Python is a manylinux2014 build without os.memfd_create (and no numpy): passing tests on the system Python prove nothing there; run the built file's ambient.py --no-device in Ambient before releasing (2026-12-27).
 - Background subagent running: reply with plain text only — no tool calls, not even a no-op `execute`. The background-result message wakes the session on its own.

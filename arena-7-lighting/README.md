@@ -1,18 +1,20 @@
 # Arena 7 Lighting
 
+<img src="../docs/screenshots/standalone-webview.png" alt="Control window with every zone on Ambient" width="320"> <img src="../docs/screenshots/standalone-color.png" alt="Control window editing a static color" width="320">
+
 ## What this is
 
 This makes your SteelSeries Arena 7 speakers mirror your screen: the
 weighted median color of the left half of your display lights the two left
 zones (weight peaks 10% in from the edge and falls again at the edge), and
-the right half lights the two right zones. A dim non-black scene is lifted
-to a minimum glow; even pure black keeps lit zones glowing dim neutral grey
-(only zones set to Off stay dark).
+the right half lights the two right zones. Dim scenes are brightened so they
+still light the room, very dark ones fade evenly down to a dim neutral grey
+glow, and only zones set to Off go dark.
 
 Each of the four zones (left base, left rear, right base, right rear) gets
 its own style and color: **Ambient** (screen mirror), **Static color**,
 **Color cycle**, **Breathing**, or **Off**. The control window (GUI) also
-holds the global brightness, the capture-rate and smoothness sliders, saved
+holds the global brightness, the update-rate and color-speed sliders, saved
 presets, the autostart switch, and the start/stop buttons. After the
 one-time setup below, everything runs as your normal user; no sudo needed
 day to day.
@@ -53,7 +55,7 @@ python3 arena-7-lighting/main.py
 ```
 
 The window is a PySide6 WebEngine view of the same shared Luau UI the Noctalia
-plugin uses (quick row, zone cards, global sliders, presets, Start/Stop), in
+plugin uses (speaker map, zone editor, global sliders, presets, Start/Stop), in
 the Umbriel-Settings look, themed by Noctalia when available (user palette →
 KDE color scheme → Qt palette fallback). It reads and writes the same config
 file as the plugin and controls the daemon through the systemd user service.
@@ -64,22 +66,28 @@ Tests for the window, the helper and the daemon: `python3 tests/run.py` from the
 
 Open the control window from step (c). What it does:
 
-- **Quick buttons** — All Ambient, All Cycle, All Off set every zone at once.
-- **Zone cards** (left base, left rear, right base, right rear) — pick the
-  style for each zone: Ambient (mirror the screen), Static color (the color
-  you choose with the color button), Color cycle (a hue that rotates, with a
-  hue-offset slider), Breathing, or Off.
+- **Status line** — whether the lights are running and the speakers are
+  connected, with one **Start** / **Stop** button for the background daemon.
+  After **Stop** the speakers keep the last color they got; to darken them,
+  set all zones to **Off** instead.
+- **All zones** — Ambient, Cycle or Off for every zone at once.
+- **Speaker map** (left rear, right rear, left base, right base) — click a
+  zone to edit it below. Pick its style: Ambient (mirror the screen), Static
+  color or Breathing (with a color picker), Color cycle (with a hue-offset
+  slider), or Off. Only the controls that style uses are shown.
 - **Brightness** — one slider for all zones.
 - **Update rate (CPU)** — how often the screen is captured; lower = less
   CPU. The lights themselves refresh at 60 Hz with colors interpolated
-  between captures, so they stay smooth even at a low update rate.
-- **Smoothness** — low = slow, gentle color changes, high = fast.
-- **Start on login (autostart)** — checkbox; turns the service on/off for
-  every login.
-- **Start** / **Stop** — start or stop the background daemon right now.
-- The bottom line shows whether the daemon is running.
+  between captures, so they stay smooth even at a low update rate. With one
+  unrotated monitor the compositor hands over changed frames directly;
+  otherwise `grim` takes each picture, which needs about three times the CPU.
+- **Color speed** — low = slow, gentle color changes, high = fast (saved as
+  `smoothness` in the config file).
+- **Start on login** — turns the systemd service on/off for every login.
 - **Presets** — type a name and press **Save** to store the whole setup;
-  pick a name and press **Load** to restore it; **Delete** removes it.
+  pick a name and press **Load** to restore it; the trash button removes it.
+  Loading a preset never changes **Start on login**. Deleting a preset, or
+  saving under a name that exists, asks for a second click.
 
 Every change reaches the lights within about a second — no restart needed.
 
@@ -88,6 +96,9 @@ Every change reaches the lights within about a second — no restart needed.
 - Settings: `~/.config/arena-7-lighting/config.json` (version 2). An old-format
   file migrates automatically the next time the lights run or the GUI saves a
   change; your old setup is kept as `config.json.v1.bak`.
+- If the settings file is damaged (say, a typo from editing it by hand), the
+  window says so, shows the defaults and keeps your file as
+  `config.json.damaged`.
 - Presets: `~/.config/arena-7-lighting/presets.json` — only the GUI reads and
   writes it; the daemon ignores it.
 
