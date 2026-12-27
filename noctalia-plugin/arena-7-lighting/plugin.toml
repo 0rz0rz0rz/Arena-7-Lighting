@@ -1,14 +1,18 @@
 id = "0rz0rz0rz/arena-7-lighting"
 name = "Arena 7 Lighting"
-version = "0.2.0"
+version = "0.4.0"
 plugin_api = 43
 author = "0rz0rz0rz"
 license = "MIT"
 icon = "bulb"
-description = "Control the Arena 7 speaker lighting: per-zone styles and colors, global brightness, presets and the ambient service."
-# Every command the plugin runs (community rule): the helper is python3; the daemon is managed via systemctl.
-dependencies = ["python3", "systemctl"]
-tags = ["lighting", "rgb", "speaker", "panel", "bar", "utility"]
+description = "Light the SteelSeries Arena 7 speakers from your screen or in your own colors, zone by zone, with presets."
+# Every command the plugin runs (community rule). systemctl and grim are optional, see the README.
+dependencies = ["python3", "systemctl", "grim"]
+tags = ["bar", "panel", "service", "hardware", "audio", "utility"]
+
+[[service]]
+id = "lights"
+entry = "service.luau"
 
 [[widget]]
 id = "bar"

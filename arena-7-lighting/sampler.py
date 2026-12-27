@@ -22,6 +22,11 @@ lights the half. From GLOW_KNEE up its brightest channel reaches
 GLOW_MIN_MAX; below that the lift fades out evenly down to black, so dark
 video does not flicker between "black" and "dim scene".
 
+Vividness (optional, 0..1, default 0 = off): the accent color - the average
+of the colorful pixels - is blended into the median by how much of it there
+is, then the color is made stronger without changing its hue or brightness.
+Everything moves gradually with the picture, so it adds no jumps.
+
 Usage:
   sampler.py --once       capture once, print "left R,G,B" / "right R,G,B"
   sampler.py --selftest   no screen: synthetic buffers, expect PASS
@@ -29,7 +34,8 @@ Usage:
 API (used by ambient.py):
   Screen().sample(state, timeout) -> ((R,G,B), (R,G,B)): capture + sample
   sample_pair(rgb_bytes, width, height, state) -> ((R,G,B), (R,G,B))
-  state: dict with optional "alpha" (EMA factor, default 0.3) and internal
+  state: dict with optional "alpha" (EMA factor, default 0.3), optional
+  "vivid" (vividness) and internal
   "prev_left"/"prev_right" keys carrying the previous float colors.
 """
 
@@ -81,6 +87,15 @@ STD_ROWS = 90
 STD_COLS = 160
 STD_WEIGHT_STEPS = 20
 
+# Vividness. An average over few pixels is exact enough (numpy / plain Python).
+ACCENT_ROWS, ACCENT_COLS = 90, 320
+STD_ACCENT_ROWS, STD_ACCENT_COLS = 45, 80
+# Share of colorful pixels (weighted by colorfulness squared) at which the
+# accent counts half; a few percent of the screen in a strong color exceed it.
+ACCENT_HALF_SHARE = 0.01
+# At full vividness, differences between the channels grow up to 1 + this.
+VIVID_GAIN = 1.5
+
 
 def _profile_weight(t):
     """Piecewise-linear weight at position t within a half: t = 0 at the
@@ -117,6 +132,64 @@ def _glow_lift(out):
         s = GLOW_MIN_MAX / max(m, GLOW_KNEE)
         return [c * s for c in out]
     return out
+
+
+@functools.lru_cache(maxsize=8)
+def _accent_grid(n, height, side, rows, cols):
+    """(row step, column step, column weights) of the pixels _accent reads."""
+    step = max(1, n // cols)
+    return max(1, height // rows), step, [_profile_weight(t) for t in _col_t(n, side)][::step]
+
+
+def _accent(pixels, arr, width, height, x0, x1, side, bpp, rgb):
+    """(color, share) of the colorful pixels of a half: their average, each
+    counted by colorfulness squared and column weight, and the share of the
+    whole half they make up that way (0 = all grey)."""
+    n = x1 - x0
+    if n <= 0:
+        return [0.0, 0.0, 0.0], 0.0
+    if arr is not None:
+        row_step, col_step, columns = _accent_grid(n, height, side, ACCENT_ROWS, ACCENT_COLS)
+        part = arr[::row_step, x0:x1:col_step][:, :, list(rgb)].astype(np.float32)
+        chroma = (part.max(axis=2) - part.min(axis=2)) / 255.0
+        weights = chroma * chroma * np.array(columns, dtype=np.float32)
+        total = float(weights.sum())
+        sums = [float(v) for v in np.tensordot(weights, part, axes=2)]
+        everything = sum(columns) * part.shape[0]
+    else:
+        row_step, col_step, columns = _accent_grid(n, height, side, STD_ACCENT_ROWS, STD_ACCENT_COLS)
+        stride = width * bpp
+        end = height * stride
+        total, sums, count = 0.0, [0.0, 0.0, 0.0], 0
+        for i, weight in enumerate(columns):
+            start = (x0 + i * col_step) * bpp
+            reds, greens, blues = (pixels[start + c:end:stride * row_step] for c in rgb)
+            count = len(reds)
+            for r, g, b in zip(reds, greens, blues):
+                chroma = max(r, g, b) - min(r, g, b)
+                if chroma:
+                    w = weight * chroma * chroma / 65025.0
+                    total += w
+                    sums[0] += w * r
+                    sums[1] += w * g
+                    sums[2] += w * b
+        everything = sum(columns) * count
+    if total <= 0.0:
+        return [0.0, 0.0, 0.0], 0.0
+    return [v / total for v in sums], total / everything
+
+
+def _make_vivid(base, accent, share, vivid):
+    """Blend the accent into the base color and strengthen the result. The
+    brightest channel is kept and the others move away from it by one factor,
+    so neither hue nor brightness change in the second step."""
+    blend = vivid * share / (share + ACCENT_HALF_SHARE)
+    mixed = [b + (a - b) * blend for a, b in zip(accent, base)]
+    top, low = max(mixed), min(mixed)
+    if top <= low:
+        return mixed
+    gain = min(1.0 + VIVID_GAIN * vivid, top / (top - low))
+    return [top - (top - c) * gain for c in mixed]
 
 
 @functools.lru_cache(maxsize=4)
@@ -179,19 +252,26 @@ def _median_half_std(pixels, width, height, x0, x1, side, bpp, rgb):
     return out
 
 
-def measure_pair(pixels, width, height, bpp=3, rgb=(0, 1, 2)):
-    """Raw (left, right) colors of one frame: weighted medians + glow lift.
+def measure_pair(pixels, width, height, bpp=3, rgb=(0, 1, 2), vivid=0.0):
+    """Raw (left, right) colors of one frame: weighted medians, vividness (0 =
+    off, 1 = full) and glow lift.
 
     left = columns [0, width//2); right = columns [width//2, width) (odd
     width: right keeps the remainder). `pixels`: packed rows of bpp-byte
     pixels, `rgb` the offsets of R, G and B in one."""
     half = width // 2
     sides = (0, half, "left"), (half, width, "right")
+    arr = None
     if np is not None:
         arr = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, bpp)
-        return [_glow_lift(_median_half_np(arr, *side, rgb)) for side in sides]
-    return [_glow_lift(_median_half_std(pixels, width, height, *side, bpp, rgb))
-            for side in sides]
+    out = []
+    for side in sides:
+        color = (_median_half_np(arr, *side, rgb) if arr is not None
+                 else _median_half_std(pixels, width, height, *side, bpp, rgb))
+        if vivid > 0.0:
+            color = _make_vivid(color, *_accent(pixels, arr, width, height, *side, bpp, rgb), vivid)
+        out.append(_glow_lift(color))
+    return out
 
 
 def smooth_pair(raw, state):
@@ -218,7 +298,7 @@ def sample_pair(rgb_bytes, width, height, state):
             f"buffer is {len(rgb_bytes)} bytes, expected {expected} "
             f"for {width}x{height} RGB"
         )
-    return smooth_pair(measure_pair(rgb_bytes, width, height), state)
+    return smooth_pair(measure_pair(rgb_bytes, width, height, vivid=state.get("vivid", 0.0)), state)
 
 
 class Screen:
@@ -229,6 +309,7 @@ class Screen:
         self._direct = None
         self._retry_at = 0.0
         self._raw = None      # colors of the last frame
+        self._vivid = 0.0
         self._reported = None
 
     def _report(self, text):
@@ -236,7 +317,11 @@ class Screen:
             self._reported = text
             print("screen capture: %s" % text, file=sys.stderr)
 
-    def _measure(self, timeout):
+    def _measure(self, timeout, vivid):
+        if vivid != self._vivid:
+            # A still screen sends no new frame: a new session gets one.
+            self._vivid = vivid
+            self.close()
         if os.environ.get("ARENA_CAPTURE") != "grim" and time.monotonic() >= self._retry_at:
             try:
                 if self._direct is None:
@@ -246,7 +331,7 @@ class Screen:
                 self._report("direct (Wayland)")
                 if frame is not None:
                     pixels, width, height, rgb = frame
-                    self._raw = measure_pair(pixels, width, height, 4, rgb)
+                    self._raw = measure_pair(pixels, width, height, 4, rgb, vivid)
                 if self._raw is not None:
                     return self._raw  # unchanged screen: same colors
             except Exception as exc:
@@ -257,12 +342,12 @@ class Screen:
                 self._report("grim (%s)" % (exc if isinstance(exc, wlcapture.CaptureError)
                                             else "%s: %s" % (type(exc).__name__, exc)))
         width, height, pixels = parse_ppm(capture_ppm())
-        return measure_pair(pixels, width, height)
+        return measure_pair(pixels, width, height, vivid=vivid)
 
     def sample(self, state, timeout):
         """Smoothed (left, right) colors now. Waits up to `timeout` s for the
         screen to change; a still screen keeps moving the EMA to its colors."""
-        return smooth_pair(self._measure(timeout), state)
+        return smooth_pair(self._measure(timeout, state.get("vivid", 0.0)), state)
 
     def close(self):
         if self._direct is not None:

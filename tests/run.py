@@ -11,16 +11,13 @@ import sys
 import unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
-PLUGIN_TESTS = os.path.join(os.path.dirname(TESTS), "noctalia-plugin", "arena-7-lighting", "tests")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu")
 sys.path.insert(0, TESTS)  # the test modules import host_support flatly, like Umbriel's tests
 
 
 def main():
-    suite = unittest.TestSuite()
-    for folder in (TESTS, PLUGIN_TESTS):
-        suite.addTests(unittest.TestLoader().discover(folder, pattern="test_*.py", top_level_dir=folder))
+    suite = unittest.TestLoader().discover(TESTS, pattern="test_*.py", top_level_dir=TESTS)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     failed = len(result.failures) + len(result.errors)
     skipped = len(result.skipped)

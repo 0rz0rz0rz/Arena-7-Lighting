@@ -13,6 +13,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 from host_support import HOST_DIR, lupa, sandbox
 
@@ -138,6 +139,61 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(pick(2, 2), "false,true")   # cycle: hue only
         self.assertEqual(pick(2, 0), "false,false")  # ambient: neither
         self.assertEqual(self.win.host.errors, [])
+
+    def test_speaker_drawing_follows_the_picked_zone_and_its_color(self):
+        def look(zone):
+            js(self.win, "(() => { document.querySelector('[data-key=\"zone:%d\"]').click(); return 1 })()" % zone)
+            pause(500)
+            return json.loads(js(self.win, """JSON.stringify([0, 1, 2, 3].map(z => {
+                const i = document.querySelector(`[data-key="zone:${z}"] img`);
+                return [decodeURIComponent(new URL(i.src).pathname), i.naturalWidth] }))"""))
+
+        for zone in (1, 2, 3, 0, 1):
+            pictures = look(zone)
+            for z, (path, width) in enumerate(pictures):
+                self.assertGreater(width, 0, "%s did not load" % path)
+                ElementTree.parse(path)
+                self.assertEqual("-picked" in path, z == zone, path)
+        # Clicking around must not pile up files: at most the current and the previous one per zone.
+        folder = os.path.dirname(pictures[0][0])
+        self.assertLessEqual(len([n for n in os.listdir(folder) if n.endswith(".svg")]), 8)
+        self.assertEqual(self.win.host.errors, [])
+
+    def test_drawing_shows_the_colors_on_the_speakers(self):
+        def fill():
+            return js(self.win, """getComputedStyle(document.querySelector('[data-key="light:3"]')).backgroundColor""")
+
+        import ambient
+        helper = self.win.api._helpers and list(self.win.api._helpers.values())[0]
+        self.assertTrue(helper, "the panel has not used the helper yet")
+        with patch.object(helper, "service_status", lambda: {"state": "running"}):
+            live = ambient.LiveColors(ambient.runtime_path(os.environ["ARENA_CONFIG_PATH"], "live"))
+            try:
+                seen = []
+                for color in ((255, 0, 0), (0, 0, 255), (0, 0, 0)):
+                    live.publish([color] * 4, time.monotonic() + len(seen))
+                    pause(3600 if not seen else 400)  # the first one waits for the 3 s status poll
+                    seen.append(fill())
+            finally:
+                live.close()
+            self.assertEqual(seen[2], "rgb(18, 22, 27)")  # dark: just the background
+            red, blue = ([int(n) for n in text[4:-1].split(",")] for text in seen[:2])
+            self.assertGreater(red[0], 150)
+            self.assertGreater(blue[2], 150)
+        self.assertEqual(self.win.host.errors, [])
+
+    def test_a_kept_color_becomes_a_swatch(self):
+        js(self.win, """(() => { document.querySelector('[data-key="zone:0"]').click(); return 1 })()""")
+        pause(300)
+        js(self.win, """(() => { const s = document.querySelector('[data-key="style:0"]');
+            s.selectedIndex = 1; s.dispatchEvent(new Event('change')); return 1 })()""")
+        pause(500)
+        count = "document.querySelectorAll('.swatch').length"
+        before = js(self.win, count)
+        for expected in (before + 1, before):  # keep, then remove
+            js(self.win, """(() => { document.querySelector('[data-key="favorite"]').click(); return 1 })()""")
+            pause(500)
+            self.assertEqual(js(self.win, count), expected)
 
     def preset(self, action, name=""):
         js(self.win, """(() => {

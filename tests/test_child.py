@@ -93,6 +93,9 @@ class SystemdModeTests(unittest.TestCase):
         stub = stub_dir / "systemctl"
         stub.write_text('#!/bin/sh\necho "$@" >> %s\nexit 0\n' % self.log)
         stub.chmod(0o755)
+        unit = self.root / "config" / "systemd" / "user" / "arena-7-lighting.service"
+        unit.parent.mkdir(parents=True)
+        unit.touch()
         # APPIMAGE "" is falsy for child_mode_default(); the stub systemctl stands in for the real one.
         patcher = patch.dict(os.environ, {"PATH": str(stub_dir) + os.pathsep + os.environ["PATH"],
                                           "ARENA_CHILD_CMD": str(self._script), "APPIMAGE": ""})
@@ -106,6 +109,51 @@ class SystemdModeTests(unittest.TestCase):
         self.assertIn("--user start arena-7-lighting.service", self.log.read_text())
         self.assertFalse(self.pid_file.exists(), "a child was spawned in systemd mode")
         self.assertEqual(call_service(self.mod, self.root, "status")["state"], "running")
+
+
+class NoctaliaChildModeTests(unittest.TestCase):
+    """No systemd unit: service.luau runs `arena_helper.py daemon` as a stream."""
+
+    def setUp(self):
+        self.root = sandbox(self)
+        script, self.pid_file = fake_daemon(self.root)
+        patcher = patch.dict(os.environ, {"ARENA_CHILD_CMD": str(script), "APPIMAGE": ""})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.mod = load_helper()
+
+    def stream(self):
+        proc = subprocess.Popen([sys.executable, str(HELPER), "daemon"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def test_started_waits_for_the_stream_and_stop_ends_it(self):
+        self.assertTrue(self.mod.child_mode_default())
+        proc = self.stream()
+        result = call_service(self.mod, self.root, "started")
+        self.assertTrue(result["ok"] and result["success"], result)
+        self.assertEqual(self.mod._adopted_pid(), proc.pid)
+        threading.Thread(target=proc.wait).start()  # Noctalia reaps it
+        self.assertTrue(call_service(self.mod, self.root, "stop")["success"])
+        self.assertEqual(call_service(self.mod, self.root, "status")["state"], "stopped")
+
+    def test_a_new_stream_replaces_the_old_one(self):
+        first = self.stream()
+        self.assertTrue(call_service(self.mod, self.root, "started")["success"])
+        reaper = threading.Thread(target=first.wait)
+        reaper.start()
+        second = self.stream()
+        reaper.join(10)
+        self.assertIsNotNone(first.returncode, "the old daemon still runs")
+        self.assertTrue(call_service(self.mod, self.root, "started")["success"])
+        self.assertEqual(self.mod._adopted_pid(), second.pid)
+
+    def test_a_stream_that_never_comes_up_is_reported(self):
+        self.mod.STARTED_TIMEOUT_S = 0.2
+        result = call_service(self.mod, self.root, "started")
+        self.assertFalse(result["success"])
+        self.assertIn("noctalia.log", result["message"])
 
 
 class CliTests(unittest.TestCase):

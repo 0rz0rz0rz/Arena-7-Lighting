@@ -26,7 +26,7 @@ from theme import Theme  # noqa: E402
 
 WEB_DIR = os.path.join(HOST_DIR, "web")
 TITLE = "Arena 7 Lighting"
-FRAME_TICK_MS = 250  # the panel only counts time for its 3 s status poll; 60 ticks/s would be wasted CPU
+FRAME_TICK_MS = 100  # the panel looks at the live colors this often; 60 ticks/s would be wasted CPU
 
 # Added to the theme's CSS because the web renderer is vendored verbatim. "#root" outranks style.css, which
 # loads later: window margins (a Noctalia panel brings its own), and no alpha controls (lights have no alpha).
@@ -36,6 +36,7 @@ APP_CSS = """
 #root > * > :not(.scroll) { margin-right: 14px; }
 #root .picker .alpha-row .label, #root .picker .alpha-row input[type=range] { display: none; }
 #root .picker .hex { flex: 1; }
+#root [data-key^="light:"] { border: none !important; }
 """
 
 

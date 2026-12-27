@@ -7,27 +7,30 @@ and prints a small status JSON ({"ok": true, ...}) to stdout. Exit 0 on
 success, 1 on a handled error (the response file still gets an {"ok": false}
 payload so the Luau side never reads a stale/missing file).
 
-The plugin is a control surface only: the daemon (ambient.py, managed by
-systemctl --user) renders. This helper never opens /dev; `dry_run: true` in a
-request is accepted and echoed for contract completeness.
+The plugin is a control surface only: the daemon (ambient.py) renders. This
+helper never opens /dev; `dry_run: true` in a request is accepted and echoed
+for contract completeness.
 
-Core reuse: the arena-7-lighting/ Python core is found by walking up from this
-file (fallback: env ARENA_CORE_DIR), added to sys.path, and imported lazily —
-ambient.py pulls in the sampler, so nothing beyond stdlib may be imported at
-module top. Config helpers (load_config/sanitize_v2/migration) come from
-ambient.py; the device probe from arena_rgb.py.
+Core reuse: the daemon's modules are in arena_core/ beside this file (a copy
+made by tools/sync_plugin_core.py, so the installed plugin is complete). In the
+AppImage they are found by walking up from this file, else in $ARENA_CORE_DIR.
+They are imported lazily: nothing beyond stdlib may be imported at module top.
 
-Service control: with $APPIMAGE set (AppImage has no systemd unit) or when
-the systemctl binary is missing, ambient.py is spawned/terminated as a CHILD
-process of the host (module-level handle)
-and status watches that child. Its pid is kept in daemon.pid beside the
-config, so a reopened app finds the daemon the previous one left running
-(the lights stay on after the window closes). ARENA_CHILD_CMD (shlex-split) overrides the
-child command for probes. Otherwise `systemctl --user`, unchanged.
+Who runs the daemon (child_mode_default):
+  systemd  the user installed arena-7-lighting.service: `systemctl --user`.
+  child    everybody else, and always in the AppImage. The app spawns
+           ambient.py itself (start_child). In Noctalia service.luau runs
+           `arena_helper.py daemon` as a stream: Noctalia ends it with the
+           plugin, and the daemon ends itself when Noctalia is gone. "service
+           started" waits until it is up.
+In child mode the pid is kept in daemon.pid beside the config, so every panel
+and a reopened app find the daemon (the app's lights stay on after its window
+closes). ARENA_CHILD_CMD (shlex-split) replaces the daemon command in tests.
 
 Paths (env-overridable so tests can point at temp dirs):
   ARENA_CONFIG_PATH  default ~/.config/arena-7-lighting/config.json
   ARENA_PRESETS_PATH default presets.json next to the config file
+colors.json (recent and favorite colors of the picker) is next to the config too.
 """
 
 import argparse
@@ -36,6 +39,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -46,14 +50,22 @@ import traceback
 
 SERVICE = "arena-7-lighting.service"
 CORE_MARKER = "ambient.py"
+BUNDLED_CORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arena_core")
 QUICK_STYLES = ("ambient", "cycle", "off")
 # A child daemon that cannot use the speakers exits right away; wait this long
 # for that before reporting a successful start.
 CHILD_START_GRACE_S = 0.7
+STARTED_TIMEOUT_S = 8.0  # for Noctalia to run service.luau's stream
 CHILD_EXIT_REASONS = {1: "the Arena 7 was not found; check its USB cable",
                       2: "no permission to use the Arena 7; install the udev rule (see README)"}
 # Global ranges, identical to ambient.sanitize_v2 clamps.
-GLOBAL_RANGES = {"brightness": (0, 100), "fps": (1, 30), "smoothness": (0, 100)}
+GLOBAL_RANGES = {"brightness": (0, 100), "fps": (1, 30), "smoothness": (0, 100),
+                 "vividness": (0, 100)}
+
+# Together these fill the 16 swatches Noctalia's color picker takes.
+MAX_FAVORITES = 8
+MAX_RECENT = 8
+HEX_COLOR = re.compile("#[0-9A-F]{6}")
 
 _ambient = None
 _arena_rgb = None
@@ -85,15 +97,17 @@ def _walk_up_core_dir():
 
 
 def load_core():
-    """(ambient, arena_rgb) modules, imported once. Walk-up first, then
-    ARENA_CORE_DIR; lazy so the module top stays stdlib-only."""
+    """(ambient, arena_rgb) modules, imported once; lazy so the module top
+    stays stdlib-only."""
     global _ambient, _arena_rgb
     if _ambient is not None and _arena_rgb is not None:
         return _ambient, _arena_rgb
-    core_dir = _walk_up_core_dir() or os.environ.get("ARENA_CORE_DIR")
+    core_dir = BUNDLED_CORE
+    if not os.path.isfile(os.path.join(core_dir, CORE_MARKER)):
+        core_dir = _walk_up_core_dir() or os.environ.get("ARENA_CORE_DIR")
     if not core_dir or not os.path.isfile(os.path.join(core_dir, CORE_MARKER)):
-        raise HelperError("arena core not found (walk-up failed; set "
-                          "ARENA_CORE_DIR to the arena-7-lighting dir)")
+        raise HelperError("arena_core/ is missing beside arena_helper.py; "
+                          "reinstall the plugin")
     if core_dir not in sys.path:
         sys.path.insert(0, core_dir)
     import ambient
@@ -190,6 +204,32 @@ def write_presets(presets):
     _write_json(presets_path(), presets)
 
 
+def read_colors():
+    """{"favorites": [...], "recent": [...]}, "#RRGGBB" each. A damaged file is
+    copied aside: it must not stand in the way of changing a color."""
+    path = os.path.join(os.path.dirname(os.path.abspath(config_path())), "colors.json")
+    data = {}
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except ValueError:
+        shutil.copyfile(path, path + ".damaged")
+    except OSError:
+        pass  # none yet
+    if not isinstance(data, dict):
+        data = {}
+    colors = {}
+    for key, limit in (("favorites", MAX_FAVORITES), ("recent", MAX_RECENT)):
+        values = data.get(key)
+        colors[key] = [c for c in (values if isinstance(values, list) else [])
+                       if isinstance(c, str) and HEX_COLOR.fullmatch(c)][:limit]
+    return colors
+
+
+def write_colors(colors):
+    _write_json(os.path.join(os.path.dirname(os.path.abspath(config_path())), "colors.json"), colors)
+
+
 # -- service / device -------------------------------------------------------------
 
 def systemctl_cmd(*args):
@@ -207,13 +247,22 @@ def run_service_command(cmd, timeout=5):
     return proc.returncode, (proc.stderr.strip() or proc.stdout.strip())
 
 
-# -- child mode (AppImage / no systemd) ------------------------------------------
+# -- child mode (no systemd unit) -------------------------------------------------
+
+def unit_installed():
+    """Whether the user set up arena-7-lighting.service (README of the app)."""
+    home = os.path.expanduser("~")
+    folders = (os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"),
+               os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local/share"),
+               "/etc", "/usr/local/lib", "/usr/lib")
+    return any(os.path.lexists(os.path.join(d, "systemd/user", SERVICE)) for d in folders)
+
 
 def child_mode_default():
-    """True when the daemon runs as a child process, not via systemd:
-    inside an AppImage $APPIMAGE is set; systemd is unavailable when the
-    systemctl binary is missing."""
-    return bool(os.environ.get("APPIMAGE")) or shutil.which("systemctl") is None
+    """True when the daemon is not run by systemd: always inside an AppImage,
+    else without the unit or without systemctl."""
+    return (bool(os.environ.get("APPIMAGE")) or not unit_installed()
+            or shutil.which("systemctl") is None)
 
 
 def child_argv():
@@ -269,12 +318,47 @@ def start_child():
     except subprocess.TimeoutExpired:
         pass
     _child_proc = proc
+    _save_pid(proc.pid)
+    return True, ""
+
+
+def _save_pid(pid):
     try:
         with open(_pid_file(), "w") as fh:
-            fh.write("%d %s\n" % (proc.pid, _start_ticks(proc.pid)))
+            fh.write("%d %s\n" % (pid, _start_ticks(pid)))
     except OSError as exc:
         print("daemon pid not saved: %s" % exc, file=sys.stderr)
-    return True, ""
+
+
+def run_daemon():
+    """Become the daemon (service.luau's stream). A daemon that already runs is
+    replaced: after a script reload it is one that Noctalia is just ending."""
+    parent = os.getppid()  # Noctalia; it does not end its streams when it quits
+    with store_lock():
+        ok, message = stop_child()
+        if not ok:
+            print("could not stop the running daemon: %s" % message, file=sys.stderr)
+            return 1
+        _save_pid(os.getpid())  # stays the same through exec
+    if sys.pycache_prefix:
+        os.environ["PYTHONPYCACHEPREFIX"] = sys.pycache_prefix
+    argv = child_argv()
+    if not os.environ.get("ARENA_CHILD_CMD"):
+        argv += ["--parent", str(parent)]
+    os.execvp(argv[0], argv)
+
+
+def wait_started():
+    """(ok, message) once the daemon that service.luau starts is up."""
+    deadline = time.monotonic() + STARTED_TIMEOUT_S
+    while time.monotonic() < deadline:
+        pid = _adopted_pid()
+        if pid is not None:
+            time.sleep(CHILD_START_GRACE_S)
+            if _adopted_pid() == pid:
+                return True, ""
+        time.sleep(0.05)
+    return False, "the reason is in Noctalia's log, ~/.cache/noctalia/noctalia.log"
 
 
 def _wait_gone(pid, ticks, timeout):
@@ -347,7 +431,8 @@ def autostart_enabled():
 def device_info():
     _, arena_rgb = load_core()
     path, name = arena_rgb.find_hidraw()
-    return {"present": path is not None, "path": path, "name": name}
+    return {"present": path is not None, "path": path, "name": name,
+            "writable": path is not None and os.access(path, os.W_OK)}
 
 
 # -- commands ---------------------------------------------------------------------
@@ -358,7 +443,10 @@ def cmd_state(req):
         cfg = read_config()
     # The real login state sits beside the config, whose flag can be out of date
     # (systemctl enable/disable run in a terminal).
-    return {"config": cfg, "warning": warning,
+        colors = read_colors()
+    return {"config": cfg, "warning": warning, "colors": colors,
+            "config_path": config_path(),
+            "live": load_core()[0].runtime_path(config_path(), "live"),
             "service": {**service_status(), "autostart": autostart_enabled(),
                         "mode": "child" if child_mode_default() else "systemd"},
             "device": device_info()}
@@ -384,7 +472,42 @@ def cmd_set_zone(req):
         z["hue_offset"] = ambient._clamp_int(req["hue_offset"], 0, 359,
                                              z["hue_offset"])
     write_config(cfg)
-    return {"config": cfg, "zone": zone}
+    colors = read_colors()
+    if "color" in req:
+        used = "#%02X%02X%02X" % tuple(z["color"])
+        colors["recent"] = ([used] + [c for c in colors["recent"] if c != used])[:MAX_RECENT]
+        write_colors(colors)
+    return {"config": cfg, "zone": zone, "colors": colors}
+
+
+def cmd_favorite_color(req):
+    color = str(req.get("color") or "").upper()
+    if not HEX_COLOR.fullmatch(color):
+        raise HelperError("color must look like #RRGGBB")
+    colors = read_colors()
+    others = [c for c in colors["favorites"] if c != color]
+    if req.get("on"):
+        if len(others) >= MAX_FAVORITES:
+            raise HelperError("There is room for %d favorite colors. Remove one first." % MAX_FAVORITES)
+        others.append(color)
+    colors["favorites"] = others
+    write_colors(colors)
+    return {"colors": colors}
+
+
+def cmd_identify(req):
+    """Ask the running daemon to blink one zone for a moment."""
+    ambient, _ = load_core()
+    zone = req.get("zone")
+    if isinstance(zone, bool) or not isinstance(zone, int) or not 0 <= zone <= 3:
+        raise HelperError("zone must be an integer 0..3")
+    path = ambient.runtime_path(config_path(), "identify")
+    if path is None or service_status()["state"] != "running":
+        raise HelperError("Start the lights first, then a zone can blink.")
+    with open(path + ".tmp", "w") as fh:
+        fh.write(str(zone))
+    os.replace(path + ".tmp", path)
+    return {"zone": zone}
 
 
 def cmd_set_global(req):
@@ -401,6 +524,9 @@ def cmd_set_global(req):
             if rc != 0:
                 raise HelperError("could not %s start on login: %s" % (action, msg or rc))
         g["autostart"] = wanted
+    for key in ("fade_on_lock", "lights_on"):
+        if key in req:
+            g[key] = bool(req[key])
     write_config(cfg)
     return {"config": cfg}
 
@@ -452,8 +578,11 @@ def cmd_preset_apply(req):
     if name not in presets:
         raise HelperError("no preset named %r" % name)
     cfg = load_core()[0].sanitize_v2(presets[name])
-    # A look, not a system setting: it must not claim another login behaviour.
-    cfg["global"]["autostart"] = read_config()["global"]["autostart"]
+    # A look, not a system setting: it must not change what happens at login
+    # or on the lock screen, nor switch the lights on.
+    current = read_config()["global"]
+    for key in ("autostart", "fade_on_lock", "lights_on"):
+        cfg["global"][key] = current[key]
     write_config(cfg)
     return {"config": cfg}
 
@@ -467,8 +596,11 @@ def cmd_service(req):
             # An editor may be half way through saving: no config this time.
             cfg = None if config_problem() else read_config()
         return {"action": action, **service_status(), "device": device_info(), "config": cfg}
+    if action == "started":
+        ok, msg = wait_started()
+        return {"action": action, "success": ok, "message": msg, "device": device_info()}
     if action not in ("start", "stop"):
-        raise HelperError("action must be status, start or stop")
+        raise HelperError("action must be status, start, started or stop")
     if child_mode_default():
         ok, msg = start_child() if action == "start" else stop_child()
         if not ok:
@@ -488,13 +620,15 @@ def cmd_probe(req):
 
 
 # These read, change and write the config or presets: run them one at a time.
-LOCKED_COMMANDS = {"set-zone", "set-global", "quick-all",
+LOCKED_COMMANDS = {"set-zone", "set-global", "quick-all", "favorite-color", "identify",
                    "preset-save", "preset-delete", "preset-apply"}
 COMMANDS = {
     "state": cmd_state,
     "set-zone": cmd_set_zone,
     "set-global": cmd_set_global,
     "quick-all": cmd_quick_all,
+    "favorite-color": cmd_favorite_color,
+    "identify": cmd_identify,
     "preset-list": cmd_preset_list,
     "preset-save": cmd_preset_save,
     "preset-delete": cmd_preset_delete,
@@ -574,6 +708,8 @@ def run(argv):
 
 
 def main(argv):
+    if argv == ["daemon"]:
+        return run_daemon()
     parser = argparse.ArgumentParser(description="Arena 7 Lighting plugin helper")
     parser.add_argument("command", nargs="?", choices=sorted(COMMANDS))
     parser.add_argument("--request", help="JSON request file")

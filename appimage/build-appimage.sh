@@ -24,7 +24,7 @@ arch="$(uname -m)"
 
 # Stage a clean copy: recipe metadata, pinned requirements, and the app + the
 # shared UI it runs. Layout inside the AppImage:
-#   arena-7-lighting/{main.py,app_window.py,instance.py,host/,ambient.py,arena_rgb.py,sampler.py,wlcapture.py}
+#   arena-7-lighting/{main.py,app_window.py,instance.py,host/,ambient.py,arena_rgb.py,sampler.py,sessionwatch.py,wlcapture.py}
 #     (host/paths.py: PACKAGE_DIR = the dir holding host/)
 #   arena-7-lighting/ui_shared/{panel.luau,lib/,arena_helper.py}  (paths.BUNDLED_UI)
 #   arena-7-lighting/arena-7-lighting.png  (main.py's app_icon() looks beside itself)
@@ -37,7 +37,7 @@ cp "$here/requirements.txt" "$work/recipe/requirements.txt"
 app="$root/arena-7-lighting"
 plugin="$root/noctalia-plugin/arena-7-lighting"
 mkdir -p "$work/extra/arena-7-lighting/ui_shared"
-cp "$app"/{main.py,app_window.py,instance.py,ambient.py,arena_rgb.py,sampler.py,wlcapture.py} \
+cp "$app"/{main.py,app_window.py,instance.py,ambient.py,arena_rgb.py,sampler.py,sessionwatch.py,wlcapture.py} \
     "$work/extra/arena-7-lighting/"
 cp -R "$app/host" "$work/extra/arena-7-lighting/host"
 # The app runs the plugin's Luau UI; host/paths.py finds this bundled copy first.

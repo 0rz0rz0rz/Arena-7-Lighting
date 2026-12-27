@@ -10,7 +10,8 @@ defaults. A presets.json in the config dir is ignored by the daemon.
 Config schema v2:
   {"version": 2,
    "global": {"brightness": 0-100, "fps": 1-30, "smoothness": 0-100,
-              "autostart": bool},
+              "vividness": 0-100, "autostart": bool, "fade_on_lock": bool,
+              "lights_on": bool},
    "zones": [{"style": ambient|static|cycle|breath|off, "color": [r,g,b],
               "hue_offset": 0-359} x 4]}
   Zone order: 0=left-base, 1=left-rear, 2=right-base, 3=right-rear.
@@ -40,8 +41,18 @@ Screen capture runs on a worker thread: it waits for the screen to change (or
 ~50 ms for grim), which would stall the output ticks and turn the
 interpolation into jumps.
 
-CLI: ambient.py [--config PATH] [--no-device] [--dry-run] [--seconds N]
-Exit codes follow arena_rgb.py: 0 ok, 1 device not found, 2 permission.
+While the screen is locked or the computer goes to sleep (sessionwatch.py) the
+lights fade out, unless global fade_on_lock is false. global lights_on false
+fades them out too and keeps them out; the zone styles stay as they are.
+
+For the control panels, two small files in $XDG_RUNTIME_DIR (runtime_path):
+  .live      the four colors being shown, "#RRGGBB " x4, updated in place
+  .identify  written by a panel: the zone to blink for a moment
+
+CLI: ambient.py [--config PATH] [--no-device] [--dry-run] [--seconds N] [--parent PID]
+Exit codes follow arena_rgb.py: 0 ok, 1 device not found, 2 permission. With
+--parent (the Noctalia plugin) it waits for both instead, and ends when that
+process is gone.
 """
 
 import argparse
@@ -51,18 +62,27 @@ import math
 import os
 import select
 import shutil
+import signal
 import sys
 import tempfile
 import time
+import zlib
 
 import arena_rgb
 from sampler import Screen
+from sessionwatch import SessionWatch
 
 CONFIG_PATH = os.path.expanduser("~/.config/arena-7-lighting/config.json")
 VALID_MODES = ("ambient", "static", "cycle", "breath", "off")
 CYCLE_PERIOD_S = 10.0
 BREATH_PERIOD_S = 4.0
-OFF_POLL_S = 1.0
+# While the lights are out: how soon a new setting, an unlock or an identify
+# request is noticed.
+OFF_POLL_S = 0.25
+FADE_S = 0.8  # full fade on lock/unlock; a suspend waits for it
+LIVE_INTERVAL_S = 0.1
+IDENTIFY_S = 1.8
+IDENTIFY_BLINK_S = 0.6
 # How often to look for the device again after a link loss: the speaker's
 # own USB link resets under load and re-enumerates a few seconds later.
 RECONNECT_POLL_S = 1.0
@@ -87,7 +107,8 @@ MIN_BRIGHTNESS_FRACTION = 0.05
 # EMA alpha. Mapping helpers are unit-tested, so keep them pure.
 DEFAULT_CONFIG_V2 = {
     "version": 2,
-    "global": {"brightness": 80, "fps": 10, "smoothness": 26, "autostart": False},
+    "global": {"brightness": 80, "fps": 10, "smoothness": 26, "autostart": False,
+               "vividness": 0, "fade_on_lock": True, "lights_on": True},
     "zones": [{"style": "ambient", "color": list(DEFAULT_COLOR), "hue_offset": 0}
               for _ in range(4)],
 }
@@ -176,6 +197,9 @@ def migrate_v1_to_v2(raw):
             "smoothness": _clamp_int(raw.get("smoothness"), 0, 100,
                                      DEFAULT_CONFIG_V2["global"]["smoothness"]),
             "autostart": bool(raw.get("autostart", False)),
+            "vividness": 0,
+            "fade_on_lock": True,
+            "lights_on": True,
         },
         "zones": zones,
     }
@@ -213,6 +237,9 @@ def sanitize_v2(raw):
             "smoothness": _clamp_int(g.get("smoothness"), 0, 100,
                                      DEFAULT_CONFIG_V2["global"]["smoothness"]),
             "autostart": bool(g.get("autostart", False)),
+            "vividness": _clamp_int(g.get("vividness"), 0, 100, 0),
+            "fade_on_lock": bool(g.get("fade_on_lock", True)),
+            "lights_on": bool(g.get("lights_on", True)),
         },
         "zones": zones,
     }
@@ -279,6 +306,56 @@ def load_config(path, fallback=None):
                   file=sys.stderr)
         raw = v2
     return sanitize_v2(raw), mtime
+
+
+def runtime_path(config_path, kind):
+    """File shared with the control panels while the daemon runs, one set per
+    config file; None without a runtime directory."""
+    directory = os.environ.get("XDG_RUNTIME_DIR")
+    if not directory:
+        return None
+    key = zlib.crc32(os.path.abspath(config_path).encode())
+    return os.path.join(directory, "arena-7-lighting-%08x.%s" % (key, kind))
+
+
+class LiveColors:
+    """Publishes the colors on the speakers for the panels' drawing. One short
+    write in place (memory, not disk), and only when something changed."""
+
+    def __init__(self, path):
+        self._path, self._fd = path, None
+        self._last, self._next = None, 0.0
+        if path is not None:
+            try:
+                self._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
+            except OSError as exc:
+                print("live colors not available: %s" % exc, file=sys.stderr)
+
+    def publish(self, zones, now):
+        if self._fd is None or zones == self._last or now < self._next:
+            return
+        self._last, self._next = list(zones), now + LIVE_INTERVAL_S
+        os.pwrite(self._fd, b"".join(b"#%02X%02X%02X " % tuple(c) for c in zones), 0)
+
+    def close(self):
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+            try:
+                os.unlink(self._path)
+            except OSError:
+                pass
+
+
+def take_identify(path):
+    """Zone 0..3 a panel wants to see blink, or None. Takes the request away."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC)) as fh:
+            text = fh.read(8)
+        os.unlink(path)
+    except (OSError, TypeError):  # TypeError: no runtime directory
+        return None
+    return int(text) if text.strip() in ("0", "1", "2", "3") else None
 
 
 def zone_effect_color(zone, now):
@@ -349,14 +426,17 @@ def build_zones(cfg, now, ambient):
     return zones
 
 
-def build_masked_frame(cfg, zones, brightness):
+def build_masked_frame(cfg, zones, brightness, blink=None):
     """Off-styled zones get the per-zone brightness byte 0 (color already
-    black); every other zone runs at the global brightness."""
+    black); every other zone runs at the global brightness. A zone being
+    identified (blink) is always at full brightness."""
     frame = bytearray(arena_rgb.build_frame(zones, brightness))
     for i, z in enumerate(cfg["zones"]):
-        if z["style"] == "off":
-            off = arena_rgb.ZONE_OFFSET + i * arena_rgb.ZONE_SIZE
-            frame[off + 5] = 0  # per-zone brightness byte
+        off = arena_rgb.ZONE_OFFSET + i * arena_rgb.ZONE_SIZE
+        if i == blink:
+            frame[off + 5] = 10  # per-zone brightness byte
+        elif z["style"] == "off":
+            frame[off + 5] = 0
     return bytes(frame)
 
 
@@ -378,6 +458,7 @@ def capture_sides(screen, state, global_cfg):
     """Sample the screen once; returns the smoothed (left, right) colors.
     Waits at most one capture interval for the screen to change."""
     state["alpha"] = ui_smoothness_to_alpha(global_cfg["smoothness"])
+    state["vivid"] = global_cfg["vividness"] / 100.0
     return screen.sample(state, 1.0 / global_cfg["fps"])
 
 
@@ -404,7 +485,7 @@ def run_loop(args, cfg, mtime, state):
     a --seconds deadline still stops the wait cleanly (rc 0)."""
     deadline = None if args.seconds is None else time.monotonic() + args.seconds
     fh = None
-    if not args.no_device:
+    if not args.no_device and args.parent is None:
         path, name = arena_rgb.find_hidraw()
         if path is None:
             print("Arena 7 lighting interface not found (%s); check 'lsusb' / "
@@ -422,18 +503,25 @@ def run_loop(args, cfg, mtime, state):
     # identical frames are skipped instead of streamed at 60 Hz: the
     # constant firehose is what keeps resetting the speaker's USB link.
     last_frame = None
+
+    def orphaned():
+        return args.parent is not None and os.getppid() != args.parent
+
     next_link_check = time.monotonic() + LINK_CHECK_S
     asleep = seconds_asleep()
 
     def wait_for_device():
         """Poll until the device reappears; returns the new handle, or None
-        if the deadline passes first (caller then exits cleanly)."""
+        when the deadline passes or the parent ends first (caller then exits
+        cleanly)."""
         last_error = None
         while True:
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
+            if orphaned():
+                return None
             path, name = arena_rgb.find_hidraw()
             if path is not None:
                 try:
@@ -446,15 +534,16 @@ def run_loop(args, cfg, mtime, state):
                         print("cannot open %s yet (%s); retrying" % (path, exc),
                               file=sys.stderr)
                 else:
-                    print("Arena 7 link restored: %s (%s)" % (path, name),
+                    print("Arena 7 connected: %s (%s)" % (path, name),
                           file=sys.stderr)
                     return new_fh
             time.sleep(min(RECONNECT_POLL_S, remaining)
                        if deadline is not None else RECONNECT_POLL_S)
 
-    def emit(frame, zones, brightness):
+    def emit(frame, zones, brightness, repeat=False):
         """Returns False when the loop must stop (deadline passed while the
-        device was gone)."""
+        device was gone). repeat: send an unchanged frame again every
+        LINK_CHECK_S."""
         nonlocal fh, last_frame, next_link_check, asleep
         if args.no_device:
             print(summary_line(cfg, zones, brightness), flush=True)
@@ -467,7 +556,7 @@ def run_loop(args, cfg, mtime, state):
             slept, asleep = seconds_asleep() - asleep, seconds_asleep()
             # After a suspend the speaker may have lost its colors without
             # its device node going away: send the frame again.
-            if slept < 1.0 and link_alive(fh):
+            if not repeat and slept < 1.0 and link_alive(fh):
                 return True
         while True:
             try:
@@ -496,8 +585,22 @@ def run_loop(args, cfg, mtime, state):
             last_frame = frame
             return True
 
+    if args.parent is not None and not args.no_device:
+        fh = wait_for_device()
+        if fh is None:
+            return 0
     next_output = time.monotonic()
     next_capture = next_output  # capture schedule (only when a zone is ambient)
+    watch = SessionWatch()
+    # 0 = faded out (switched off, locked or going to sleep)
+    level = 1.0 if cfg["global"]["lights_on"] else 0.0
+    was_fading_out = False
+    last_tick = next_output
+    # --no-device runs beside the real daemon: they leave its files alone.
+    identify_path = None if args.no_device else runtime_path(args.config, "identify")
+    take_identify(identify_path)  # an old request, nobody waits for it
+    live = LiveColors(None if args.no_device else runtime_path(args.config, "live"))
+    blink, blink_start = None, 0.0
     # One worker, at most one capture in flight; only it touches `state` and
     # `screen`.
     screen = Screen()
@@ -515,7 +618,7 @@ def run_loop(args, cfg, mtime, state):
     try:
         while True:
             now = time.monotonic()
-            if deadline is not None and now >= deadline:
+            if orphaned() or (deadline is not None and now >= deadline):
                 break
             try:
                 if os.path.getmtime(args.config) != mtime:
@@ -523,16 +626,34 @@ def run_loop(args, cfg, mtime, state):
                     off_sent = False
             except OSError:
                 pass
-            if all(z["style"] == "off" for z in cfg["zones"]):
-                # Repeated calls write nothing, but notice a replugged speaker.
+            requested = take_identify(identify_path)
+            if requested is not None:
+                blink, blink_start = requested, now
+            elif blink is not None and now - blink_start >= IDENTIFY_S:
+                blink = None
+            fade_out = (not cfg["global"]["lights_on"]
+                        or (watch.dark and cfg["global"]["fade_on_lock"]))
+            if fade_out != was_fading_out:
+                was_fading_out = fade_out
+                print("lights fade %s (locked: %s, going to sleep: %s, switched on: %s)" % (
+                    "out" if fade_out else "in", watch.locked, watch.sleeping,
+                    cfg["global"]["lights_on"]), file=sys.stderr)
+            unlit = (all(z["style"] == "off" for z in cfg["zones"])
+                     or (fade_out and level == 0.0))
+            if watch.sleeping and (unlit or not fade_out):
+                watch.let_sleep()  # the last frame is out, or stays as it is
+            if unlit and blink is None:
                 if not off_sent or not args.no_device:
                     frame = build_masked_frame(cfg, [(0, 0, 0)] * 4, 0)
-                    if not emit(frame, [(0, 0, 0)] * 4, 0):
+                    # Repeated: the speakers stayed lit behind the lock screen
+                    # although the one black frame was sent (2026-12-27).
+                    if not emit(frame, [(0, 0, 0)] * 4, 0, repeat=True):
                         break
                     off_sent = True
+                live.publish([(0, 0, 0)] * 4, now)
                 time.sleep(OFF_POLL_S if deadline is None else
                            max(0.0, min(OFF_POLL_S, deadline - time.monotonic())))
-                next_output = time.monotonic()
+                next_output = last_tick = time.monotonic()
                 continue
             off_sent = False
             if now < next_output:
@@ -570,15 +691,26 @@ def run_loop(args, cfg, mtime, state):
                 t = max(0.0, min(1.0, (now - lerp_start) / lerp_time))
                 ambient = tuple(lerp_color(p, n, t)
                                 for p, n in zip(lerp_from, target))
+            step = min(now - last_tick, 0.1) / FADE_S
+            last_tick = now
+            level = max(0.0, level - step) if fade_out else min(1.0, level + step)
             zones = build_zones(cfg, now, ambient)
+            if level < 1.0:
+                zones = [lerp_color((0, 0, 0), c, level) for c in zones]
+            if blink is not None:
+                lit = (now - blink_start) % IDENTIFY_BLINK_S < IDENTIFY_BLINK_S / 2
+                zones[blink] = tuple(WHITE_COLOR) if lit else (0, 0, 0)
             brightness = ui_brightness_to_protocol(cfg["global"]["brightness"])
-            frame = build_masked_frame(cfg, zones, brightness)
+            frame = build_masked_frame(cfg, zones, brightness, blink)
             if not emit(frame, zones, brightness):
                 break
+            live.publish(zones, now)
             next_output += 1.0 / OUTPUT_FPS
             if next_output < now:
                 next_output = now
     finally:
+        live.close()
+        watch.close()
         pool.shutdown(wait=True)  # at most grim's 2 s timeout
         screen.close()
         if fh is not None:
@@ -599,6 +731,9 @@ def main(argv):
                         help="print the first frame in hex and exit")
     parser.add_argument("--seconds", type=float, default=None,
                         help="exit after N seconds")
+    parser.add_argument("--parent", type=int, metavar="PID",
+                        help="run for this parent process: wait for the speakers "
+                             "instead of exiting, and end when it is gone")
     args = parser.parse_args(argv)
 
     cfg, mtime = load_config(args.config)
@@ -626,4 +761,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # A normal exit on "stop", so the live colors file goes away.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     sys.exit(main(sys.argv[1:]))

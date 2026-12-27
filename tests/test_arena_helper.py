@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for the Arena 7 Lighting Noctalia plugin helper.
 
-Plain unittest (no pytest). Run: python3 .../tests/test_arena_helper.py
+Plain unittest (no pytest). Run: python3 tests/test_arena_helper.py
 Everything points at temp dirs via ARENA_CONFIG_PATH / ARENA_PRESETS_PATH;
 systemctl is a fake runner (argv recorded, never executed); the device is a
 patched arena_rgb.find_hidraw; requests carry dry_run for device-facing
@@ -17,7 +17,8 @@ import threading
 import unittest
 from unittest import mock
 
-HELPER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HELPER_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "noctalia-plugin", "arena-7-lighting")
 sys.path.insert(0, HELPER_DIR)
 import arena_helper as helper  # noqa: E402
 
@@ -47,6 +48,10 @@ class HelperTestBase(unittest.TestCase):
             patcher = mock.patch.dict(os.environ, {key: value})
             patcher.start()
             self.addCleanup(patcher.stop)
+        os.environ.pop("APPIMAGE", None)  # restored by the patches above
+        patcher = mock.patch.object(helper, "unit_installed", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.systemctl = FakeSystemctl()
         orig_runner = helper.run_service_command
         helper.run_service_command = self.systemctl
@@ -88,7 +93,8 @@ class TestState(HelperTestBase):
         cfg = res["config"]
         self.assertEqual(cfg["version"], 2)
         self.assertEqual(set(cfg["global"]),
-                         {"brightness", "fps", "smoothness", "autostart"})
+                         {"brightness", "fps", "smoothness", "autostart", "fade_on_lock",
+                          "vividness", "lights_on"})
         self.assertEqual(len(cfg["zones"]), 4)
         for z in cfg["zones"]:
             self.assertEqual(set(z), {"style", "color", "hue_offset"})
@@ -358,6 +364,63 @@ class TestProbeAndDryRun(HelperTestBase):
         self.assertEqual(self.read_cfg()["zones"][3]["style"], "breath")
 
 
+class TestLightsOn(HelperTestBase):
+    def test_switch_survives_a_preset(self):
+        self.run_cmd("preset-save", {"name": "Look"})
+        _rc, res = self.run_cmd("set-global", {"lights_on": False, "vividness": 250})
+        self.assertEqual((res["config"]["global"]["lights_on"], res["config"]["global"]["vividness"]), (False, 100))
+        _rc, res = self.run_cmd("preset-apply", {"name": "Look"})
+        self.assertEqual((res["config"]["global"]["lights_on"], res["config"]["global"]["vividness"]), (False, 0))
+
+
+class TestPickerColors(HelperTestBase):
+    def test_recent_colors_newest_first_without_doubles(self):
+        for red in list(range(10)) + [5]:
+            _rc, res = self.run_cmd("set-zone", {"zone": 0, "color": [red, 0, 0]})
+        self.assertEqual(res["colors"]["recent"][:3], ["#050000", "#090000", "#080000"])
+        self.assertEqual(len(res["colors"]["recent"]), helper.MAX_RECENT)
+        self.assertEqual(self.run_cmd("state")[1]["colors"], res["colors"])
+
+    def test_favorites_add_remove_and_limit(self):
+        for i in range(helper.MAX_FAVORITES):
+            rc, res = self.run_cmd("favorite-color", {"color": "#0000%02x" % (i + 10), "on": True})
+            self.assertEqual(rc, 0)
+        self.assertEqual(res["colors"]["favorites"][0], "#00000A")
+        rc, res = self.run_cmd("favorite-color", {"color": "#FFFFFF", "on": True})
+        self.assertEqual((rc, "Remove one first" in res["error"]), (1, True))
+        _rc, res = self.run_cmd("favorite-color", {"color": "#00000a", "on": False})
+        self.assertNotIn("#00000A", res["colors"]["favorites"])
+
+    def test_damaged_colors_do_not_block_a_change(self):
+        path = os.path.join(self.tmp.name, "colors.json")
+        with open(path, "w") as fh:
+            fh.write("{oops")
+        rc, res = self.run_cmd("set-zone", {"zone": 1, "color": [1, 2, 3]})
+        self.assertEqual((rc, res["colors"]["recent"]), (0, ["#010203"]))
+        self.assertTrue(os.path.exists(path + ".damaged"))
+
+
+class TestIdentify(HelperTestBase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("APPIMAGE", None)
+
+    def test_request_reaches_the_daemon(self):
+        rc, _res = self.run_cmd("identify", {"zone": 2})
+        path = helper._ambient.runtime_path(self.cfg_path, "identify")
+        self.assertEqual((rc, helper._ambient.take_identify(path)), (0, 2))
+        self.assertIsNone(helper._ambient.take_identify(path))
+
+    def test_needs_the_daemon_and_a_real_zone(self):
+        self.assertEqual(self.run_cmd("identify", {"zone": 4})[0], 1)
+        self.systemctl.is_active_rc = 3
+        rc, res = self.run_cmd("identify", {"zone": 1})
+        self.assertEqual((rc, "Start the lights" in res["error"]), (1, True))
+
+
 class TestIcons(unittest.TestCase):
     def test_icon_names_exist(self):
         # Noctalia logs a warning on every redraw for a name it does not know.
@@ -365,13 +428,13 @@ class TestIcons(unittest.TestCase):
         with open(os.path.join(core, "host", "web", "fonts", "tabler-map.json")) as fh:
             known = json.load(fh)
         used = set()
-        for name in ("bar.luau", "panel.luau", "plugin.toml"):
+        for name in ("bar.luau", "panel.luau", "service.luau", "plugin.toml"):
             with open(os.path.join(HELPER_DIR, name)) as fh:
                 for line in fh:
                     if re.search(r"glyph|^icon", line):
                         used.update(re.findall(r'"([a-z][a-z0-9-]*)"', line))
         used -= {"ghost", "sm", "ambient", "cycle", "off", "center", "running", "primary",
-                 "on_surface_variant", "preset-delete"}  # other strings on those lines
+                 "on_surface_variant", "preset-delete", "outline"}  # other strings on those lines
         self.assertIn("bulb", used)
         self.assertEqual({n for n in used if n not in known}, set())
 

@@ -44,6 +44,37 @@ import arena_rgb  # noqa: E402  (same module object ambient.arena_rgb resolves t
 FAKE_PATH = "/dev/hidraw-test-fake"
 
 
+class FakeWatch:
+    """Stands in for sessionwatch.SessionWatch: tests set the state."""
+
+    def __init__(self):
+        self.locked = self.sleeping = False
+        self.let_sleep_calls = 0
+        self.closed = self.stop = False
+
+    @property
+    def dark(self):
+        if self.stop:
+            raise SystemExit  # ends run_loop the way a "stop" signal does
+        return self.locked or self.sleeping
+
+    def let_sleep(self):
+        self.let_sleep_calls += 1
+
+    def close(self):
+        self.closed = True
+
+
+def setUpModule():
+    # Never the real lock state or runtime files of this computer.
+    runtime = tempfile.TemporaryDirectory(prefix="arena-run-")
+    unittest.addModuleCleanup(runtime.cleanup)
+    for patcher in (patch.object(ambient, "SessionWatch", FakeWatch),
+                    patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime.name})):
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
+
 def write_config(root, style="static", color=(255, 0, 0), zones=None):
     """v2 config in the temp dir. static/cycle keep run_loop away from grim;
     ambient zones only run through run_loop with Screen patched (the
@@ -82,9 +113,9 @@ def floor_channel():
     return math.ceil(getattr(ambient, "MIN_BRIGHTNESS_FRACTION", 0.05) * 255)
 
 
-def make_args(config_path, no_device=False, seconds=None):
+def make_args(config_path, no_device=False, seconds=None, parent=None):
     return argparse.Namespace(config=config_path, no_device=no_device,
-                              seconds=seconds)
+                              seconds=seconds, parent=parent)
 
 
 class FakeDevice:
@@ -313,7 +344,11 @@ class IdleLinkTest(unittest.TestCase):
                 rc = ambient.run_loop(make_args(config_path, seconds=0.24), cfg, mtime, {})
             unplug.join()
             self.assertEqual(rc, 0)
-            self.assertEqual(len(fh2.frames), 1, "the replugged speaker got no frame")
+            self.assertTrue(fh2.frames, "the replugged speaker got no frame")
+            if style == "off":  # black is repeated while dark
+                self.assertEqual(len(set(fh2.frames)), 1)
+            else:
+                self.assertEqual(len(fh2.frames), 1)
 
     def test_static_scene_resent_after_replug(self):
         self.check("static")
@@ -378,6 +413,154 @@ class ConfigRobustnessTest(unittest.TestCase):
         self.assertEqual(cfg["zones"][0]["color"], ambient.DEFAULT_COLOR)
 
 
+class RunningDaemon:
+    """run_loop in a thread with a fake speaker, for tests that act on it."""
+
+    def __init__(self, root, **config):
+        self.path = write_config(root, **config)
+        self.device, self.watch = FakeDevice(close_raises=False), FakeWatch()
+        self.live = ambient.runtime_path(self.path, "live")
+
+    def __enter__(self):
+        cfg, mtime = ambient.load_config(self.path)
+        real_open = open
+        opener = lambda name, *a, **k: self.device if name == FAKE_PATH else real_open(name, *a, **k)
+        self.patches = [patch.object(arena_rgb, "find_hidraw", return_value=(FAKE_PATH, "fake")),
+                        patch("builtins.open", opener),
+                        patch.object(ambient, "SessionWatch", lambda: self.watch),
+                        patch.object(ambient, "LINK_CHECK_S", 0.1),
+                        patch.object(ambient, "OFF_POLL_S", 0.02), patch.object(ambient, "FADE_S", 0.2),
+                        patch.object(ambient, "IDENTIFY_S", 0.4), patch.object(ambient, "IDENTIFY_BLINK_S", 0.2),
+                        patch.object(ambient, "LIVE_INTERVAL_S", 0.01), patch.object(sys, "stderr", io.StringIO())]
+        for p in self.patches:
+            p.start()
+        self.thread = threading.Thread(target=ambient.run_loop, args=(make_args(self.path, seconds=10), cfg, mtime, {}))
+        self.thread.start()
+        self.until(lambda: self.device.frames)
+        return self
+
+    def until(self, condition, timeout=2.0):
+        end = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > end:
+                raise AssertionError("did not happen in %s s" % timeout)
+            time.sleep(0.005)
+
+    def shown(self, zone=0):
+        return zone_rgb(self.device.frames[-1], zone)
+
+    def __exit__(self, *exc):
+        self.watch.stop = True
+        self.thread.join(5)
+        for p in reversed(self.patches):
+            p.stop()
+
+
+class FadeTest(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(prefix="arena-daemon-")
+        self.addCleanup(root.cleanup)
+        self.root = root.name
+
+    def test_lock_fades_out_and_unlock_fades_back(self):
+        with RunningDaemon(self.root) as d:
+            d.watch.locked = True
+            d.until(lambda: d.shown() == (0, 0, 0))
+            reds = [zone_rgb(f, 0)[0] for f in d.device.frames]
+            self.assertEqual(reds, sorted(reds, reverse=True))
+            self.assertGreater(len(set(reds)), 5, "it must fade, not switch")
+            time.sleep(0.1)
+            count = len(d.device.frames)
+            time.sleep(0.5)
+            more = d.device.frames[count:]
+            self.assertTrue(2 <= len(more) <= 8, "black is repeated, but slowly: %d writes" % len(more))
+            self.assertEqual(set(more), {d.device.frames[count - 1]})
+            d.watch.locked = False
+            d.until(lambda: d.shown() == (255, 0, 0))
+        self.assertTrue(d.watch.closed)
+
+    def test_suspend_waits_until_the_lights_are_out(self):
+        with RunningDaemon(self.root) as d:
+            d.watch.sleeping = True
+            d.until(lambda: d.watch.let_sleep_calls)
+            self.assertEqual(d.shown(), (0, 0, 0))
+
+    def test_setting_off_keeps_the_lights_and_does_not_hold_the_suspend(self):
+        path = write_config(self.root)
+        with RunningDaemon(self.root) as d:
+            with open(path) as fh:
+                cfg = json.load(fh)
+            cfg["global"]["fade_on_lock"] = False
+            ambient.write_json(path, cfg)
+            time.sleep(0.1)
+            d.watch.sleeping = True
+            d.until(lambda: d.watch.let_sleep_calls)
+            time.sleep(0.2)
+            self.assertEqual(d.shown(), (255, 0, 0))
+
+
+class LightsOffTest(unittest.TestCase):
+    setUp = FadeTest.setUp
+
+    def set_global(self, daemon, **values):
+        with open(daemon.path) as fh:
+            cfg = json.load(fh)
+        cfg["global"].update(values)
+        ambient.write_json(daemon.path, cfg)
+
+    def test_off_fades_out_and_on_brings_the_same_look_back(self):
+        with RunningDaemon(self.root) as d:
+            self.set_global(d, lights_on=False)
+            d.until(lambda: d.shown() == (0, 0, 0))
+            self.assertGreater(len(d.device.frames), 5, "it must fade, not switch")
+            d.watch.sleeping = True  # a suspend must not wait for a fade that is over
+            d.until(lambda: d.watch.let_sleep_calls)
+            d.watch.sleeping = False
+            time.sleep(0.1)
+            self.assertEqual(d.shown(), (0, 0, 0))
+            self.set_global(d, lights_on=True)
+            d.until(lambda: d.shown() == (255, 0, 0))
+
+    def test_vividness_reaches_the_sampler(self):
+        state = {}
+        ambient.capture_sides(FakeScreen((1, 2, 3)), state,
+                              ambient.sanitize_v2({"version": 2, "global": {"vividness": 40}})["global"])
+        self.assertEqual(state["vivid"], 0.4)
+
+
+class PanelFilesTest(unittest.TestCase):
+    """.live and .identify, the files shared with the control panels."""
+
+    setUp = FadeTest.setUp
+
+    def ask(self, daemon, zone):
+        with open(ambient.runtime_path(daemon.path, "identify"), "w") as fh:
+            fh.write(str(zone))
+
+    def test_live_colors_are_published_and_removed(self):
+        def text():
+            with open(d.live) as fh:
+                return fh.read()
+        with RunningDaemon(self.root) as d:
+            d.until(lambda: text() == "#FF0000 " * 4)
+            d.watch.locked = True
+            d.until(lambda: text() == "#000000 " * 4)
+        self.assertFalse(os.path.exists(d.live))
+
+    def test_identify_blinks_only_that_zone_even_when_all_is_off(self):
+        for style in ("static", "off"):
+            with self.subTest(style), RunningDaemon(self.root, style=style) as d:
+                before = d.device.frames[-1]
+                self.ask(d, 2)
+                d.until(lambda: d.shown(2) == (255, 255, 255))
+                self.assertEqual(zone_brightness(d.device.frames[-1], 2), 10)
+                d.until(lambda: d.shown(2) == (0, 0, 0))
+                d.until(lambda: d.shown(2) == (255, 255, 255))
+                self.assertEqual({zone_rgb(f, 0) for f in d.device.frames}, {zone_rgb(before, 0)})
+                d.until(lambda: d.device.frames[-1] == before)
+                self.assertFalse(os.path.exists(ambient.runtime_path(d.path, "identify")))
+
+
 class StartupGuardTest(unittest.TestCase):
     """Done-when: startup exit codes unchanged (1 not found, 2 permission)."""
 
@@ -408,6 +591,49 @@ class StartupGuardTest(unittest.TestCase):
                 rc = ambient.run_loop(args, cfg, mtime, {})
             self.assertEqual(rc, 2)
             self.assertIn("permission denied", stderr.getvalue())
+
+
+    def test_with_a_parent_it_waits_for_the_speakers_and_the_permission(self):
+        device = FakeDevice()
+        found = [(None, None), (FAKE_PATH, "hidrawTEST")]
+        opened = [PermissionError(13, "Permission denied"), device]
+        real_open = open
+
+        def fake_open(path, *args, **kwargs):
+            if path != FAKE_PATH:
+                return real_open(path, *args, **kwargs)
+            result = opened.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
+            config_path = write_config(root, "static")
+            cfg, mtime = ambient.load_config(config_path)
+            with patch.object(arena_rgb, "find_hidraw", lambda: found.pop(0) if len(found) > 1 else found[0]), \
+                    patch("builtins.open", fake_open), \
+                    patch.object(ambient, "RECONNECT_POLL_S", 0.02), \
+                    patch.object(sys, "stderr", io.StringIO()):
+                rc = ambient.run_loop(make_args(config_path, seconds=0.5, parent=os.getppid()), cfg, mtime, {})
+        self.assertEqual((rc, opened), (0, []))
+        self.assertTrue(device.frames)
+
+    def test_it_ends_with_its_parent(self):
+        for path in (None, FAKE_PATH):  # still waiting for the speakers, or running
+            with self.subTest(path=path), tempfile.TemporaryDirectory(prefix="arena-daemon-") as root:
+                config_path = write_config(root, "static")
+                cfg, mtime = ambient.load_config(config_path)
+                gone = time.monotonic() + 0.1
+                real_open = open
+                with patch.object(arena_rgb, "find_hidraw", return_value=(path, "hidrawTEST")), \
+                        patch.object(os, "getppid", lambda: 5 if time.monotonic() < gone else 1), \
+                        patch.object(ambient, "RECONNECT_POLL_S", 0.02), \
+                        patch("builtins.open", lambda p, *a, **k: FakeDevice() if p == FAKE_PATH
+                              else real_open(p, *a, **k)), \
+                        patch.object(sys, "stderr", io.StringIO()):
+                    rc = ambient.run_loop(make_args(config_path, seconds=5, parent=5), cfg, mtime, {})
+                self.assertEqual(rc, 0)
+                self.assertLess(time.monotonic() - gone, 2)
 
 
 class NoDeviceOutputTest(unittest.TestCase):

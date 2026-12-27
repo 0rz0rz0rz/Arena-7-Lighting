@@ -24,6 +24,7 @@ end
 -- session are dropped unless opts.always is set (used to report saves that finish after closing).
 local WRITE_COMMANDS = { ["set-zone"] = true, ["set-global"] = true, ["quick-all"] = true,
                          ["preset-save"] = true, ["preset-delete"] = true, ["preset-apply"] = true,
+                         ["favorite-color"] = true,
                          service = true }
 local WRITE_TIMEOUT = 60000
 local READ_TIMEOUT = 20000
@@ -107,6 +108,27 @@ function M.call(command, request, cb, opts)
     return false
   end
   return true
+end
+
+-- Starts the lights and calls cb(err, data) once they run. childMode: no systemd service, so in Noctalia
+-- service.luau runs the daemon (the app does that itself).
+function M.startLights(childMode, isApp, cb)
+  if isApp or not childMode then return M.call("service", { action = "start" }, cb) end
+  noctalia.state.set("wanted", (noctalia.state.get("wanted") or 0) + 1)
+  return M.call("service", { action = "started" }, cb)
+end
+
+function M.stopLights(childMode, isApp, cb)
+  if childMode and not isApp then noctalia.state.set("wanted", false) end
+  return M.call("service", { action = "stop" }, cb)
+end
+
+-- What keeps the speakers from being used, or nil.
+function M.deviceProblem(device)
+  if type(device) ~= "table" then return nil end
+  if device.present == false then return "missing" end
+  if device.writable == false then return "permission" end
+  return nil
 end
 
 return M

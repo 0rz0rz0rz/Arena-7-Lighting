@@ -21,7 +21,7 @@ day to day.
 
 Two other ways to run the same lighting: a Noctalia panel + bar widget
 ([plugin README](../noctalia-plugin/arena-7-lighting/README.md)) and a
-standalone AppImage ([root README](../README.md)).
+standalone AppImage ([root README](../README.md)). Neither needs step (b).
 
 ## One-time setup
 
@@ -34,7 +34,7 @@ Copy-paste this whole line **from the project folder**, then unplug the speakers
 back in:
 
 ```
-sudo cp arena-7-lighting/99-arena-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
+sudo cp arena-7-lighting/70-arena-7-lighting.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
 ```
 
 ### (b) Install the autostart service
@@ -55,7 +55,7 @@ python3 arena-7-lighting/main.py
 ```
 
 The window is a PySide6 WebEngine view of the same shared Luau UI the Noctalia
-plugin uses (speaker map, zone editor, global sliders, presets, Start/Stop), in
+plugin uses (speaker drawing, zone editor, global sliders, presets, Start/Stop), in
 the Umbriel-Settings look, themed by Noctalia when available (user palette →
 KDE color scheme → Qt palette fallback). It reads and writes the same config
 file as the plugin and controls the daemon through the systemd user service.
@@ -71,10 +71,13 @@ Open the control window from step (c). What it does:
   After **Stop** the speakers keep the last color they got; to darken them,
   set all zones to **Off** instead.
 - **All zones** — Ambient, Cycle or Off for every zone at once.
-- **Speaker map** (left rear, right rear, left base, right base) — click a
-  zone to edit it below. Pick its style: Ambient (mirror the screen), Static
+- **Speakers** — a drawing that glows in the colors the speakers show right
+  now. Click the glow behind a speaker (rear zone) or its foot (base zone) to
+  edit that light below; **Identify** blinks it on the real speaker. Pick its style: Ambient (mirror the screen), Static
   color or Breathing (with a color picker), Color cycle (with a hue-offset
-  slider), or Off. Only the controls that style uses are shown.
+  slider), or Off. Only the controls that style uses are shown. The dots under
+  the color picker are your favorites (**Keep** adds the current color, up to
+  8) followed by the last colors you used.
 - **Brightness** — one slider for all zones.
 - **Update rate (CPU)** — how often the screen is captured; lower = less
   CPU. The lights themselves refresh at 60 Hz with colors interpolated
@@ -83,10 +86,16 @@ Open the control window from step (c). What it does:
   otherwise `grim` takes each picture, which needs about three times the CPU.
 - **Color speed** — low = slow, gentle color changes, high = fast (saved as
   `smoothness` in the config file).
+- **Vividness** — makes Ambient more colorful and gives small colorful areas
+  more say, useful on a dark or grey desktop. 0 shows the plain screen color.
+- **Fade out when locked or asleep** — the lights fade out when the screen
+  locks or the computer goes to sleep, and come back afterwards. Works with
+  lock screens that report to systemd-logind, as Noctalia's does.
 - **Start on login** — turns the systemd service on/off for every login.
 - **Presets** — type a name and press **Save** to store the whole setup;
   pick a name and press **Load** to restore it; the trash button removes it.
-  Loading a preset never changes **Start on login**. Deleting a preset, or
+  Loading a preset never changes **Start on login**, the fade setting or
+  whether the lights are switched off. Deleting a preset, or
   saving under a name that exists, asks for a second click.
 
 Every change reaches the lights within about a second — no restart needed.
@@ -99,8 +108,9 @@ Every change reaches the lights within about a second — no restart needed.
 - If the settings file is damaged (say, a typo from editing it by hand), the
   window says so, shows the defaults and keeps your file as
   `config.json.damaged`.
-- Presets: `~/.config/arena-7-lighting/presets.json` — only the GUI reads and
-  writes it; the daemon ignores it.
+- Presets: `~/.config/arena-7-lighting/presets.json`, favorite and recent
+  colors: `colors.json` beside it — only the GUI reads and writes them; the
+  daemon ignores them.
 
 ## Troubleshooting
 

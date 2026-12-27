@@ -1,17 +1,17 @@
 # AGENTS.md
 - hidraw: flush after every 64-byte frame write — Python buffers ~8 KB, device never sees frames otherwise.
 - grim can hang inside systemd services; keep sampler's 2 s capture timeout (kill+reap), never remove it.
-- udev: TAG+=uaccess alone did NOT grant hidraw access here; GROUP="input" MODE="0660" rule is what works.
+- udev: TAG+=uaccess only works in a rules file that sorts before 73-seat-late.rules (70-arena-7-lighting.rules; the old 99- name never got it). Check without root: `udevadm test -D <dir> <devpath>` must end with "RUN{builtin} : uaccess". GROUP="input" stays as the fallback.
 - Headless GUI checks: QT_QPA_PLATFORM=offscreen + QWidget.grab() → PNG; no window on user's desktop.
 - Config v1→v2 migration keeps old file as config.json.v1.bak (never overwritten).
-- After editing ambient.py, sampler.py or wlcapture.py, restart arena-7-lighting.service — the daemon imports them all; old code stays in memory until then.
-- Stale-daemon check: from arena-7-lighting/, `stat -c '%y' ambient.py sampler.py` vs `systemctl --user show arena-7-lighting.service -p ExecMainStartTimestamp` — start older than either mtime means pre-edit code is live (missed twice on 2026-12-22).
+- This computer has no arena-7-lighting.service since 2026-12-27 (user: same setup as store users; old unit in .bak/): the plugin runs noctalia-plugin/arena-7-lighting/arena_core/ambient.py. After editing a core module: `python3 tools/sync_plugin_core.py`, then `noctalia msg plugins disable` + `enable 0rz0rz0rz/arena-7-lighting`; old code stays in memory until then.
+- Stale-daemon check: `ps -o lstart=,args= -p $(pgrep -f arena_core/ambient.py)` vs `stat -c '%y'` of arena_core/*.py: a start older than any mtime means pre-edit code is live (missed twice on 2026-12-22). Its messages are in ~/.cache/noctalia/noctalia.log, marked `lights:`.
 - 50/50 sampler: each half uses weights 0.1 at screen center -> 1.0 at 10% in from the edge -> 0.1 at the edge; no bar/border recognition; the glow lift is unconditional: max channel 30..89 -> 90, below 30 x3 (GLOW_KNEE) so near-black fades instead of flickering (user, 2026-12-27).
 - SAMPLE_ROWS=180 in the sampler (every 8th row at 1440p): ~5 ms per frame with or without numpy (2026-12-27); keep the 20 ms budget.
 - Smoke-test the device with continuous writes (~10 s) before building on single-write probes: one write flushes at exit, a daemon stream does not.
 - `noctalia msg` splits args on whitespace: path sources with spaces truncate; edit `[[plugins.source]]` in ~/.local/state/noctalia/settings.toml instead (cp -p backup to .bak/ first, then `noctalia msg config-reload`).
 - Noctalia panel shows a "Loading…" shell ~1.5-2 s after panel-toggle; wait before grim for a content screenshot.
-- ambient.py config hot-reload is silent (no journal line); prove it via config mtime+content with the service PID unchanged.
+- ambient.py config hot-reload is silent (no log line); prove it via config mtime+content with the daemon's PID unchanged.
 - AppImage GUI check: `QT_QPA_PLATFORM=offscreen ./dist/*.AppImage --selftest` prints the PNG path; a "propagateSizeHints()" stderr warning is benign.
 - Noctalia shell caches the [[panel]] manifest: plugin.toml changes need `noctalia msg plugins disable` + `enable`; config-reload/update do not refresh it.
 - noctalia 5.8 ignores ui.colorPicker `width` — wrap the picker in `ui.column({ width = N })` instead.
@@ -19,10 +19,22 @@
 - AppImage child probe: run with the bundled `opt/python3.12/bin/python3.12`; `usr/bin/python3.12` is a bash wrapper (child cmdline starts `/bin/bash`), so argv checks fail.
 - Standalone app = vendored Umbriel-Settings host (`arena-7-lighting/host/`, web renderer verbatim); UI stays `noctalia-plugin/arena-7-lighting/panel.luau` run as the app entry.
 - AppImage bundle: helper sits in `ui_shared/`, `ambient.py` in `arena-7-lighting/` — load_core walks up; entrypoint also exports ARENA_CORE_DIR as fallback.
-- build-appimage.sh copies ambient.py, sampler.py and wlcapture.py into the bundle: after editing one the AppImage keeps the old copy until rebuilt (bash appimage/build-appimage.sh).
+- build-appimage.sh copies ambient.py, sampler.py, sessionwatch.py and wlcapture.py into the bundle: after editing one the AppImage keeps the old copy until rebuilt (bash appimage/build-appimage.sh).
 - Offscreen WebEngine checks: import app_window before QApplication; teardown pools.shutdown → deleteLater → sendPostedEvents(DeferredDelete) or QtWebEngine crashes at exit.
 - Capture runs on a worker thread in run_loop; never capture on the output loop (it stalls the 60 Hz ticks).
 - Capture = wlcapture.py (ext-image-copy-capture, one persistent session); grim is the fallback (several monitors, rotation, other compositors; ARENA_CAPTURE=grim forces it). Daemon + compositor CPU at 10 fps: 26% vs 77% with grim (2026-12-27, interleaved runs). `grim -s 0.5` is slower than unscaled.
 - App-only look (window margins, hidden alpha controls) lives in APP_CSS in app_window.py; host/web/ stays verbatim.
 - The AppImage's bundled Python is a manylinux2014 build without os.memfd_create (and no numpy): passing tests on the system Python prove nothing there; run the built file's ambient.py --no-device in Ambient before releasing (2026-12-27).
 - Background subagent running: reply with plain text only — no tool calls, not even a no-op `execute`. The background-result message wakes the session on its own.
+- Speaker drawing (lib/speakers.luau): the lights are holes in the SVG and the container's fill shines through, so live colors never write files; a changed SVG needs a new file name. The 1 px stage-colored border hides Noctalia's soft image edge (APP_CSS removes it in the app).
+- Live colors / Identify: `$XDG_RUNTIME_DIR/arena-7-lighting-<crc32 of config path>.{live,identify}`; `--no-device` runs leave both alone.
+- Lock/sleep: test sessionwatch.py with tests/test_sessionwatch.py or a private dbus-daemon, never by locking the user's screen.
+- bar.luau edits only load after `noctalia msg plugins disable` + `enable` (panel.luau loads on the next open).
+- Vividness 0 must stay byte-identical to the plain weighted median; the accent is blended by share (never a threshold), so it cannot flicker.
+- Noctalia UI warnings (unknown props, icons) go to ~/.cache/noctalia/noctalia.log as [ui-tree]/[glyph]; check that file after panel edits. select/slider/toggle take no tooltip there (use named()).
+- Never write the user's config in tests, they may be clicking at the same time: use a temp --config with --no-device.
+- After editing ambient.py, arena_rgb.py, sampler.py, sessionwatch.py, wlcapture.py, the udev rule or LICENSE: `python3 tools/sync_plugin_core.py` (the plugin ships copies; never edit arena_core/ itself).
+- Plugin without the systemd unit: service.luau runs `arena_helper.py daemon` as a stream. Noctalia 5.8 ends streams on disable but NOT when it quits or crashes: ambient.py --parent watches getppid() for that (2026-12-27).
+- Test Noctalia changes in a private instance, not the user's: `env -i HOME=<tmp> XDG_RUNTIME_DIR=<tmp, 0700> WLR_BACKENDS=headless dbus-run-session -- umbriel -c <cfg> -s <script>`, with a copy of the plugin whose find_hidraw returns /dev/null.
+- Community release: validate with the pinned validate-plugins.py (--profile community) and `noctalia plugins lint`. PR text: docs/community-pr.md.
+- NEVER open, update or mark ready a PR to noctalia-dev/community-plugins (or push a branch for one) unless the user explicitly asks for that step. A yes to committing or pushing this repo is not a yes to a PR (user, 2026-12-27).

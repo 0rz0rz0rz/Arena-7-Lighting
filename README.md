@@ -5,11 +5,14 @@ screen — each side samples the matching half of the display, weighted from
 the screen center toward a peak 10% in from the edge — or run per-zone styles
 (Static color, Color cycle, Breathing, Off) on the four zones: left base,
 left rear, right base, right rear. There is no black-bar or border recognition.
+A vividness setting makes grey desktops more colorful.
 Dim scenes are brightened so they still light the room, very dark ones fade
 evenly down to a dim neutral grey glow, and only zones set to Off go dark.
 Everything is driven by one config file
 (`~/.config/arena-7-lighting/config.json`); the daemon hot-reloads it, so
 changes from any control surface below reach the lights within about a second.
+The lights fade out while the screen is locked or the computer sleeps (can be
+switched off).
 
 ## Screenshots
 
@@ -40,7 +43,7 @@ One-time setup, from a checkout of this repo:
 - **Grant hidraw access** (**sudo**), then unplug and replug the USB cable:
 
   ```
-  sudo cp arena-7-lighting/99-arena-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
+  sudo cp arena-7-lighting/70-arena-7-lighting.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb
   ```
 
 - **Install the daemon autostart** (systemd user service; `__ARENA_DIR__` is
@@ -59,14 +62,17 @@ One-time setup, from a checkout of this repo:
 ## (b) Noctalia plugin
 
 A Noctalia panel + bar widget (`noctalia-plugin/arena-7-lighting/`, id
-`0rz0rz0rz/arena-7-lighting`) with the same controls: all-zones row, speaker
-map with a zone editor, global sliders, presets, service start/stop. Needs Noctalia 5.4 or
-newer (plugin API 43), `python3` and `systemctl` on PATH, and this repo
-checked out — the helper finds the core modules by walking up from the
-plugin directory (override with `ARENA_CORE_DIR`). The same one-time udev
-rule from (a) is required, because the daemon needs hidraw access. Details
-and the helper contract:
+`0rz0rz0rz/arena-7-lighting`) with the same controls: all-zones row, a live
+drawing of the speakers with a zone editor, global sliders, presets, start/stop. Needs Noctalia 5.4 or
+newer (plugin API 43), `python3` and the one-time udev rule from (a); without
+the rule the panel offers the command for it. What it runs, reads and writes:
 [noctalia-plugin/arena-7-lighting/README.md](noctalia-plugin/arena-7-lighting/README.md).
+
+The plugin folder is complete on its own: `arena_core/`, the udev rule and the
+license are copies made by `tools/sync_plugin_core.py` (run it after changing
+the daemon; a test checks them). If the systemd service from (a) is installed,
+the plugin controls that. Otherwise it runs its own copy of the daemon, which
+ends with Noctalia, and "Start on login" becomes "Start with Noctalia".
 
 ```
 noctalia plugins lint noctalia-plugin/arena-7-lighting
@@ -75,7 +81,7 @@ noctalia msg plugins enable 0rz0rz0rz/arena-7-lighting
 ```
 
 Then add the **Arena 7 Lighting** widget to a bar (Noctalia Settings → Bar)
-and click it, or toggle the panel from a terminal:
+and click it (scroll for brightness, right click for lights off and on), or toggle the panel from a terminal:
 
 ```
 noctalia msg panel-toggle 0rz0rz0rz/arena-7-lighting:main
@@ -112,7 +118,8 @@ python3 tests/run.py
 Covers the control window render (offscreen WebEngine: labels, zone editor,
 load errors, zero Lua/console errors), the daemon's write-only-on-change,
 reconnect and capture-timing behaviour, screen capture against a fake
-compositor, the 5% brightness floor, the plugin
+compositor, vividness, the bar widget, the plugin folder installed on its own, the fade on lock and sleep against a fake system bus, the 5%
+brightness floor, the plugin
 helper (including parallel saves and damaged files), theme resolution from a
 fixture color scheme, and child-mode start/stop/status. Everything is sandboxed: the
 real daemon, config and presets are never touched. Needs `python3`, PySide6
