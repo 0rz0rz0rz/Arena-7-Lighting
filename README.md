@@ -29,72 +29,121 @@ half, or run a style per zone.
 
 ## Setup
 
-**1. Allow access to the speakers.** Every way to run this needs this udev rule once, with **sudo**. Afterwards unplug
-the speakers' USB cable and plug it back in.
+You need SteelSeries **Arena 7** speakers connected by USB, a Linux desktop, and your admin password for step 1.
+
+### Step 1: Allow access to the speakers
+
+Linux blocks programs from controlling the speakers until you allow it. You do this once, whichever way you choose in
+step 2.
+
+1. Open a terminal, paste both lines and press Enter. Type your password when asked; nothing shows while you type.
+
+   ```sh
+   echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1a00", GROUP="input", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-arena-7-lighting.rules
+   sudo udevadm control --reload
+   ```
+
+   The terminal prints the long line once more. That is normal.
+2. **Unplug the speakers' USB cable and plug it back in.** The permission only works after that.
+
+### Step 2: Choose how to run it
+
+| Choose | If you | Lights come on by themselves |
+| --- | --- | --- |
+| [**A: AppImage**](#a-appimage) | want one file to download and open. **Not sure? Take this one.** | No, you press **Start** |
+| [**B: Noctalia plugin**](#b-noctalia-plugin) | use the Noctalia shell | Yes, if you switch it on |
+| [**C: Source code**](#c-source-code) | want to run or change the code | Yes, with an extra step |
+
+You only need one of them.
+
+#### A: AppImage
+
+1. Open the [latest release](https://github.com/0rz0rz0rz/Arena-7-Lighting/releases/latest) and download the file that
+   ends in `.AppImage`, under **Assets**.
+2. Allow the file to run: right click it, open **Properties** and switch on **Executable** (some file managers call it
+   "Allow running as a program").
+3. Double click the file. A window opens.
+4. Press **Start**. The window now says **Lights running** and the speakers light up.
+
+You can close the window; the lights stay on. Open it again to change something or to press **Stop**.
+
+Prefer the terminal? In the folder with the download, using the name of your file:
 
 ```sh
-echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1a00", GROUP="input", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-arena-7-lighting.rules
-sudo udevadm control --reload
+chmod +x Arena-7-Lighting-0.4.1-x86_64.AppImage
+./Arena-7-Lighting-0.4.1-x86_64.AppImage
 ```
 
-If you installed the older `99-arena-rgb.rules` and it works for you, you can keep it.
+**To update**, download the new file, open it, and press **Stop** and then **Start** once.
 
-**2. Pick one way to run it:**
+#### B: Noctalia plugin
 
-| | For | Lights start by themselves |
-| --- | --- | --- |
-| [AppImage](#appimage) | Any desktop, nothing to install | No, press **Start** |
-| [Noctalia plugin](#noctalia-plugin) | Noctalia users: panel and bar icon | With Noctalia, if you switch it on |
-| [From a checkout](#from-a-checkout) | Running from source, with an optional systemd service | At login, with the service |
+You need Noctalia 5.4 or newer, `git`, and `python3` 3.11 or newer.
 
-All of them use the same settings in `~/.config/arena-7-lighting/`, and a change reaches the lights within about a
-second.
+1. Paste these three lines into a terminal:
 
-### AppImage
+   ```sh
+   git clone https://github.com/0rz0rz0rz/Arena-7-Lighting.git ~/Arena-7-Lighting
+   noctalia msg plugins source add arena-7-lighting path ~/Arena-7-Lighting/noctalia-plugin
+   noctalia msg plugins enable 0rz0rz0rz/arena-7-lighting
+   ```
 
-Download the newest `Arena-7-Lighting-…-x86_64.AppImage` from the
-[releases page](https://github.com/0rz0rz0rz/Arena-7-Lighting/releases), make it executable and run it.
+   Keep the folder: the plugin runs from there. If you choose another one, its path must not contain spaces.
+2. Open Noctalia's **Settings → Bar** and add the **Arena 7 Lighting** widget. A light bulb appears in the bar.
+3. Click the light bulb and press **Start**. The panel now says **Lights running** and the speakers light up.
+4. To have the lights come on every time, scroll down in the panel and switch on **Start with Noctalia**.
 
-- The lights stay on after you close the window; the next window finds them again.
-- After an update, press **Stop** and then **Start** once, so that the new version takes over.
-- It controls the same lights as the Noctalia plugin: **Stop** in one also stops the other's.
-- Do not use it together with the systemd service below. Both would write to the speakers at the same time.
+On the light bulb, scrolling changes the brightness and a right click switches the lights off and on. More about the
+plugin is in its [README](noctalia-plugin/arena-7-lighting/README.md).
 
-### Noctalia plugin
-
-Needs Noctalia 5.4 or newer (plugin API 43) and `python3` 3.11 or newer. The path to your checkout must not contain
-spaces here, because `noctalia msg` splits it there:
+**To update:**
 
 ```sh
-git clone https://github.com/0rz0rz0rz/Arena-7-Lighting.git ~/Arena-7-Lighting
-noctalia msg plugins source add arena-7-lighting path ~/Arena-7-Lighting/noctalia-plugin
+git -C ~/Arena-7-Lighting pull
+noctalia msg plugins disable 0rz0rz0rz/arena-7-lighting
 noctalia msg plugins enable 0rz0rz0rz/arena-7-lighting
 ```
 
-Then add the **Arena 7 Lighting** widget to a bar (Noctalia Settings → Bar). Click it for the panel, scroll for the
-brightness, right click to switch the lights off and on.
+#### C: Source code
 
-The plugin runs the lights itself, and they end with Noctalia. If the systemd service below is installed, it controls
-that instead. Usage, and everything it runs, reads and writes:
-[plugin README](noctalia-plugin/arena-7-lighting/README.md).
+1. Install what it needs. On Arch Linux and its relatives:
 
-### From a checkout
+   ```sh
+   sudo pacman -S --needed git python pyside6 qt6-webengine python-lupa
+   ```
 
-Needs `python3`, PySide6 with WebEngine, and `lupa`:
+   Elsewhere, install `git`, Python 3.11 or newer, PySide6 with WebEngine, and `lupa`.
+2. Download the code and open the window:
 
-```sh
-python3 arena-7-lighting/main.py
-```
+   ```sh
+   git clone https://github.com/0rz0rz0rz/Arena-7-Lighting.git ~/Arena-7-Lighting
+   cd ~/Arena-7-Lighting
+   python3 arena-7-lighting/main.py
+   ```
 
-The [app README](arena-7-lighting/README.md) explains the controls, the optional systemd service that starts the lights
-at login, the settings files and what to do when something does not work.
+3. Press **Start**. The window now says **Lights running** and the speakers light up.
+4. Optional: to have the lights come on at every login, follow
+   [step (b) in the app README](arena-7-lighting/README.md#b-optional-start-the-lights-at-login).
 
-## Requirements
+### Something does not work?
 
-- SteelSeries Arena 7 speakers, connected by USB (`1038:1a00` in `lsusb`).
-- For Ambient: a Wayland compositor with `ext-image-copy-capture-v1`, which needs little CPU, or `grim`. With several
-  monitors or a rotated one, `grim` is always used.
-- Optional: numpy. Without it the standard library does the same work.
+| What you see | What to do |
+| --- | --- |
+| **No access to the speakers** | Repeat step 1, and do not forget to unplug the USB cable and plug it back in. |
+| **Speakers not connected** | Check the USB cable. `lsusb` must list `1038:1a00`; if it does not, try another USB port. |
+| **Ambient** only glows dim grey, other styles work | Your desktop does not let programs read the screen, see below. |
+| The AppImage does not open | Start it from a terminal to see the reason. If it mentions `fuse`, install your distribution's `fuse3` package, or add `--appimage-extract-and-run` after the file name. |
+| The colors jump between two looks | Two copies are running, for example the AppImage and the systemd service from C. Use only one. |
+
+**Which desktops can use Ambient?** It is tested on Umbriel. Other Wayland desktops work if they offer
+`ext-image-copy-capture-v1` or work with the tool `grim`, as Sway, Hyprland and Niri should. To check yours, install
+`grim` and run `grim test.png`: if that makes a picture of your screen, Ambient works. `grim` is also needed if you have
+several monitors or a rotated one. The other styles do not need any of this.
+
+### Good to know
+
+- All three use the same settings, in `~/.config/arena-7-lighting/`. You can switch between them and keep your presets.
+- The AppImage and the plugin control the same lights: **Stop** in one also stops the other's.
 
 ## How Ambient picks its colors
 
