@@ -1,7 +1,7 @@
 # Arena 7 Lighting
 
 Lighting for SteelSeries Arena 7 speakers on Linux. The speakers follow the colors of your screen, each side its own
-half, or run a style per zone.
+half, or every zone runs its own style.
 
 <table>
   <tr>
@@ -18,9 +18,10 @@ half, or run a style per zone.
   </tr>
 </table>
 
-- **Four zones**, left and right, base and rear, each with its own style: Ambient (follows the screen), Static color,
+- **Four zones**: each speaker has a glow behind it (rear) and a light in its foot (base). Each zone has its own
+  style: Ambient (follows the screen), Static color,
   Color cycle, Breathing or Off.
-- **Live drawing** of the speakers in the colors they have right now. Click a light to edit it, or let it blink on the
+- **Live drawing** of the speakers in the colors they have right now. Click a zone to edit it, or let it blink on the
   real speaker with **Identify**.
 - **Fades out** while the screen is locked or the computer sleeps. This can be switched off.
 - **Vividness** makes Ambient more colorful on dark or grey desktops.
@@ -112,7 +113,8 @@ noctalia msg plugins enable 0rz0rz0rz/arena-7-lighting
    sudo pacman -S --needed git python pyside6 qt6-webengine python-lupa
    ```
 
-   Elsewhere, install `git`, Python 3.11 or newer, PySide6 with WebEngine, and `lupa`.
+   Elsewhere, install `git`, Python 3.11 or newer, PySide6 with WebEngine, and `lupa`. Also install `grim` if you have
+   several monitors or a rotated one.
 2. Download the code and open the window:
 
    ```sh
@@ -123,7 +125,9 @@ noctalia msg plugins enable 0rz0rz0rz/arena-7-lighting
 
 3. Press **Start**. The window now says **Lights running** and the speakers light up.
 4. Optional: to have the lights come on at every login, follow
-   [step (b) in the app README](arena-7-lighting/README.md#b-optional-start-the-lights-at-login).
+   [step 4 in the app README](arena-7-lighting/README.md#step-4-optional-start-the-lights-at-login).
+
+**To update**, run `git -C ~/Arena-7-Lighting pull`, open the window, and press **Stop** and then **Start** once.
 
 ### Something does not work?
 
@@ -133,7 +137,8 @@ noctalia msg plugins enable 0rz0rz0rz/arena-7-lighting
 | **Speakers not connected** | Check the USB cable. `lsusb` must list `1038:1a00`; if it does not, try another USB port. |
 | **Ambient** only glows dim grey, other styles work | Your desktop does not let programs read the screen, see below. |
 | The AppImage does not open | Start it from a terminal to see the reason. If it mentions `fuse`, install your distribution's `fuse3` package, or add `--appimage-extract-and-run` after the file name. |
-| The colors jump between two looks | Two copies are running, for example the AppImage and the systemd service from C. Use only one. |
+| The speakers stay lit after **Stop** | They keep their last color. To make them dark, set **All zones** to **Off** instead of pressing **Stop**. |
+| The colors jump between two looks | Two lighting programs are running, for example the AppImage and the login service of the app from source. `pgrep -af ambient.py` lists them. Use only one. |
 
 **Which desktops can use Ambient?** It is tested on Umbriel. Other Wayland desktops work if they offer
 `ext-image-copy-capture-v1` or work with the tool `grim`, as Sway, Hyprland and Niri should. To check yours, install
