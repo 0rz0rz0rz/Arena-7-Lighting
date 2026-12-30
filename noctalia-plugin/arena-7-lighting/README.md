@@ -3,7 +3,7 @@
 Control the lights of SteelSeries Arena 7 speakers from Noctalia. The speakers follow the colors of your screen, each
 side its own half, or every zone runs its own style: a static color, a color cycle, breathing or off.
 
-![The panel: a drawing of the speakers in their live colors, with an editor for the picked zone](screenshot.webp)
+![The panel over a slowly changing picture: each speaker's lights take the color of their half of the screen](https://raw.githubusercontent.com/0rz0rz0rz/Arena-7-Lighting/main/docs/screenshots/panel.gif)
 
 ## Plugin
 
