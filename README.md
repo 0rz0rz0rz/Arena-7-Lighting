@@ -3,6 +3,10 @@
 Lighting for SteelSeries Arena 7 speakers on Linux. The speakers follow the colors of your screen, each side its own
 half, or every zone runs its own style.
 
+<p align="center">
+  <img src="docs/screenshots/panel.gif" alt="The Noctalia panel over a slowly changing picture: each speaker's lights take the color of their half of the screen" width="400">
+</p>
+
 <table>
   <tr>
     <td valign="top"><img src="docs/screenshots/app.webp" alt="App window with every zone on Ambient" width="210"></td>
