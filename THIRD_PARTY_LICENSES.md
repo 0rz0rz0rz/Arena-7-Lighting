@@ -29,7 +29,8 @@ The license texts are in [appimage/licenses/](appimage/licenses/). Inside the Ap
 | bzip2 1.0.6 | bzip2 | [bzip2.txt](appimage/licenses/bzip2.txt) | [bzip2](https://sourceware.org/bzip2/) |
 | liblzma 5.2.2 | public domain | [xz.txt](appimage/licenses/xz.txt) | [xz](https://github.com/tukaani-project/xz) |
 | SQLite 3.53.4 | public domain | none needed | [sqlite.org](https://www.sqlite.org/) |
-| AppImage runtime, with libfuse (LGPL 2.1), musl, squashfuse, zstd and zlib | MIT and others | [appimage-runtime.txt](appimage/licenses/appimage-runtime.txt), [LGPL-2.1.txt](appimage/licenses/LGPL-2.1.txt) | [type2-runtime](https://github.com/AppImage/type2-runtime) |
+| Start scripts of python-appimage | MIT | [python-appimage.txt](appimage/licenses/python-appimage.txt) | [python-appimage](https://github.com/niess/python-appimage/tree/master/python_appimage/data) |
+| AppImage runtime 20251108, with libfuse 3.15.0 (LGPL 2.1), musl, squashfuse, zstd and zlib | MIT and others | [appimage-runtime.txt](appimage/licenses/appimage-runtime.txt), [LGPL-2.1.txt](appimage/licenses/LGPL-2.1.txt) | [type2-runtime](https://github.com/AppImage/type2-runtime/tree/20251108), [libfuse](https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0) |
 
 ## Using your own Qt
 

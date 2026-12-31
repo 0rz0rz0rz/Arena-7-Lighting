@@ -108,8 +108,8 @@ More about the plugin is in its [README](arena-7-lighting/README.md).
 Or in a terminal, in the folder with the download:
 
 ```sh
-chmod +x Arena-7-Lighting-0.4.3-x86_64.AppImage
-./Arena-7-Lighting-0.4.3-x86_64.AppImage
+chmod +x Arena-7-Lighting-0.4.4-x86_64.AppImage
+./Arena-7-Lighting-0.4.4-x86_64.AppImage
 ```
 
 You can close the window; the lights stay on. Open it again to change something or to press **Stop**.
@@ -186,7 +186,7 @@ python3 tools/sync_plugin_core.py                           # after changing the
 python3 tools/catalog.py                                    # after changing plugin.toml
 noctalia plugins lint arena-7-lighting                      # after changing the plugin
 bash appimage/build-appimage.sh                             # dist/Arena-7-Lighting-<version>-x86_64.AppImage
-QT_QPA_PLATFORM=offscreen ./dist/Arena-7-Lighting-0.4.3-x86_64.AppImage --selftest
+QT_QPA_PLATFORM=offscreen ./dist/Arena-7-Lighting-0.4.4-x86_64.AppImage --selftest
 ```
 
 The tests use temporary folders and stand-ins for the speakers, the

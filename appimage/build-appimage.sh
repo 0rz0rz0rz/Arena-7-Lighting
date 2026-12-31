@@ -17,7 +17,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # No __version__ in the project; bump here for each release.
-version="0.4.3"
+version="0.4.4"
 arch="$(uname -m)"
 
 "$here/fetch-pinned.sh" "$work" "$arch"
@@ -66,6 +66,10 @@ license_dir="$appdir/usr/share/licenses/Arena-7-Lighting"
 mkdir -p "$license_dir/appimage"
 cp "$root/LICENSE" "$root/THIRD_PARTY_LICENSES.md" "$license_dir/"
 cp -R "$here/licenses" "$license_dir/appimage/"
+# The runtime in the notice must be the one inside.
+runtime="$(sed -n "s#^RUNTIME_URL_$arch=.*/download/\([^/]*\)/.*#\1#p" "$here/pins.sh")"
+grep -qF "| AppImage runtime $runtime," "$license_dir/THIRD_PARTY_LICENSES.md" \
+    || { echo "THIRD_PARTY_LICENSES.md does not say: AppImage runtime $runtime" >&2; exit 1; }
 chmod -R a+rX "$appdir"
 
 # The app uses QtCore/Gui/Widgets/Network plus QtWebEngine (with QtWebChannel)
@@ -167,7 +171,7 @@ mkdir -p "$dist"
 output="$dist/Arena-7-Lighting-$version-$arch.AppImage"
 # zstd 22 costs no start time; block size does (FUSE decompresses whole blocks
 # on every launch). 256K blocks measured best on Umbriel's build.
-ARCH="$arch" "$appimagetool" --no-appstream --comp zstd \
+ARCH="$arch" "$appimagetool" --no-appstream --runtime-file "$work/runtime" --comp zstd \
     --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
     --mksquashfs-opt -b --mksquashfs-opt 256K "$appdir" "$output"
 chmod +x "$output"
