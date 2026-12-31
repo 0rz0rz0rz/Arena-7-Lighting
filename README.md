@@ -75,8 +75,8 @@ You can close the window; the lights stay on. Open it again to change something 
 Prefer the terminal? In the folder with the download, using the name of your file:
 
 ```sh
-chmod +x Arena-7-Lighting-0.4.1-x86_64.AppImage
-./Arena-7-Lighting-0.4.1-x86_64.AppImage
+chmod +x Arena-7-Lighting-0.4.2-x86_64.AppImage
+./Arena-7-Lighting-0.4.2-x86_64.AppImage
 ```
 
 **To update**, download the new file, open it, and press **Stop** and then **Start** once.
