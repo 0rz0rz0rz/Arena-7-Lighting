@@ -17,7 +17,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # No __version__ in the project; bump here for each release.
-version="0.4.1"
+version="0.4.2"
 arch="$(uname -m)"
 
 "$here/fetch-pinned.sh" "$work" "$arch"
@@ -61,11 +61,11 @@ find "$work/extra" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 appdir="$(find "$work" -maxdepth 1 -mindepth 1 -type d -name '*-'"$arch" | head -n 1)"
 [ -n "$appdir" ] || { echo "AppDir was not produced" >&2; exit 1; }
-if [ -f "$root/LICENSE" ]; then
-    license_dir="$appdir/usr/share/licenses/Arena-7-Lighting"
-    mkdir -p "$license_dir"
-    cp "$root/LICENSE" "$license_dir/LICENSE"
-fi
+# LGPL/GPL and the permissive licenses all ask for their notices in every copy.
+license_dir="$appdir/usr/share/licenses/Arena-7-Lighting"
+mkdir -p "$license_dir/appimage"
+cp "$root/LICENSE" "$root/THIRD_PARTY_LICENSES.md" "$license_dir/"
+cp -R "$here/licenses" "$license_dir/appimage/"
 chmod -R a+rX "$appdir"
 
 # The app uses QtCore/Gui/Widgets/Network plus QtWebEngine (with QtWebChannel)
@@ -111,6 +111,10 @@ find "$pyside/Qt/lib" -maxdepth 1 \( \
     -o -name 'libQt6WaylandCompositor*' -o -name 'libQt6WaylandEglCompositorHwIntegration*' \
     -o -name 'libQt6QuickTest*' -o -name 'libQt6QmlLocalStorage*' -o -name 'libQt6FFmpegStub*' \
     -o -name 'libQt6EglFs*' \) -delete
+# GPL-only modules (https://doc.qt.io/qt-6/licensing.html); the app uses none of
+# them, and the check further down stops the build if one comes back.
+find "$pyside/Qt/lib" -maxdepth 1 \( -name 'libQt6NetworkAuth*' -o -name 'libQt6QuickTimeline*' \
+    -o -name 'libQt6CanvasPainter*' \) -delete
 # EGLFS (no display server), PDF images and positioning plugins: the app uses
 # xcb/Wayland/offscreen only.
 rm -rf "$pyside"/Qt/plugins/{wayland-graphics-integration-server,vectorimageformats,egldeviceintegrations,position} \
@@ -125,6 +129,11 @@ find "$stdlib" -maxdepth 1 \( -name test -o -name tkinter -o -name idlelib -o -n
     -o -name lib2to3 -o -name ensurepip -o -name 'config-*' \) -exec rm -rf {} +
 rm -f "$stdlib"/lib-dynload/_tkinter.* "$stdlib"/lib-dynload/_ctypes_test.* \
     "$appdir"/usr/lib/libtcl8*.so* "$appdir"/usr/lib/libtk8*.so*
+# readline and gdbm are GPL; libnsl and libcrypt are LGPL. Nothing here uses them,
+# nor curses, nor what is left of Tk.
+rm -f "$stdlib"/lib-dynload/{readline,_gdbm,_dbm,nis,_crypt,_curses,_curses_panel}.* \
+    "$appdir"/usr/lib/lib{readline,gdbm,gdbm_compat,nsl,crypt,ncursesw,panelw,tinfo,Xft,Xrender}.so*
+rm -rf "$appdir/usr/share/tcltk"
 for name in pip build pyproject_hooks certifi; do
     rm -rf "${stdlib:?}/site-packages/$name" "${stdlib:?}/site-packages/$name"-*.dist-info
 done
@@ -137,6 +146,13 @@ missing="$(find "$pyside" -type f \( -name '*.so' -o -name '*.so.*' -o -name QtW
     | sed -n 's/.*NEEDED.*\[\(libQt6[A-Za-z0-9]*\.so[.0-9]*\)\].*/\1/p' | sort -u \
     | while read -r lib; do [ -e "$pyside/Qt/lib/$lib" ] || echo "$lib"; done)"
 [ -z "$missing" ] || { echo "Pruned Qt libraries are still required:" >&2; echo "$missing" >&2; exit 1; }
+
+gpl="$(find "$appdir" \( -name 'libreadline*' -o -name 'libgdbm*' -o -name 'libQt6CanvasPainter*' \
+    -o -name 'libQt6Coap*' -o -name 'libQt6Graphs*' -o -name 'libQt6Charts*' -o -name 'libQt6DataVisualization*' \
+    -o -name 'libQt6Grpc*' -o -name 'libQt6Protobuf*' -o -name 'libQt6HttpServer*' -o -name 'libQt6Lottie*' \
+    -o -name 'libQt6Mqtt*' -o -name 'libQt6NetworkAuth*' -o -name 'libQt6QmlCompiler*' -o -name 'libQt6Quick3D*' \
+    -o -name 'libQt6QuickTimeline*' -o -name 'libQt6VirtualKeyboard*' -o -name 'libQt6WaylandCompositor*' \) )"
+[ -z "$gpl" ] || { echo "GPL-only libraries in the AppImage:" >&2; echo "$gpl" >&2; exit 1; }
 
 chmod -R a+rX "$appdir"
 # The verified appimagetool, extracted so packaging needs no FUSE.

@@ -175,7 +175,7 @@ python3 tests/run.py                                        # all tests
 python3 tools/sync_plugin_core.py                           # after changing the daemon
 noctalia plugins lint noctalia-plugin/arena-7-lighting      # after changing the plugin
 bash appimage/build-appimage.sh                             # needs network access
-QT_QPA_PLATFORM=offscreen ./dist/Arena-7-Lighting-0.4.1-x86_64.AppImage --selftest
+QT_QPA_PLATFORM=offscreen ./dist/Arena-7-Lighting-0.4.2-x86_64.AppImage --selftest
 ```
 
 The tests need PySide6 with WebEngine and `lupa`. They use temporary folders and stand-ins for the speakers, the
@@ -183,4 +183,7 @@ compositor and the system bus, so your lights, settings and presets are never to
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+The code in this repository is MIT, see [LICENSE](LICENSE).
+
+The AppImage also contains Qt and PySide6 under the LGPLv3, Python and other open source software.
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) lists all of it, with the licenses and where to get the source.
