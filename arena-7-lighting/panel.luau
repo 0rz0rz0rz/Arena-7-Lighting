@@ -387,6 +387,8 @@ local function header()
                 variant = running and "outline" or "primary",
                 enabled = S.loaded and not S.serviceBusy,
                 onClick = function() runService(running and "stop" or "start") end }),
+    not isApp and ui.button({ key = "settings", glyph = "settings", variant = "ghost", controlSize = "sm", tooltip = "Plugin settings",
+                              onClick = function() noctalia.openSettings() end }) or nil,
   })
 end
 

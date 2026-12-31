@@ -116,6 +116,9 @@ class RenderTests(unittest.TestCase):
         for label in LABELS:
             self.assertIn(label, shown, "page shows: %r" % shown[:300])
 
+    def test_no_button_for_the_plugin_settings(self):
+        self.assertFalse(js(self.win, "!!document.querySelector('[data-key=\"settings\"]')"))  # they are Noctalia's
+
     def test_no_console_or_lua_errors(self):
         self.assertEqual(self.win.view.page().console_errors, [])
         self.assertEqual(self.win.host.errors, [])

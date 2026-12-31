@@ -54,6 +54,8 @@ On the light bulb in the bar:
 - **Right click** fades the lights out and back in; every zone keeps its style. If the lights are not running, it starts
   them.
 
+The gear in the panel opens the plugin's settings in Noctalia: where the panel appears.
+
 The panel also opens from a terminal or a keybind:
 
 ```sh
