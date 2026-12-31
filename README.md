@@ -75,8 +75,8 @@ You can close the window; the lights stay on. Open it again to change something 
 Prefer the terminal? In the folder with the download, using the name of your file:
 
 ```sh
-chmod +x Arena-7-Lighting-0.4.2-x86_64.AppImage
-./Arena-7-Lighting-0.4.2-x86_64.AppImage
+chmod +x Arena-7-Lighting-0.4.3-x86_64.AppImage
+./Arena-7-Lighting-0.4.3-x86_64.AppImage
 ```
 
 **To update**, download the new file, open it, and press **Stop** and then **Start** once.
@@ -175,7 +175,7 @@ python3 tests/run.py                                        # all tests
 python3 tools/sync_plugin_core.py                           # after changing the daemon
 noctalia plugins lint noctalia-plugin/arena-7-lighting      # after changing the plugin
 bash appimage/build-appimage.sh                             # needs network access
-QT_QPA_PLATFORM=offscreen ./dist/Arena-7-Lighting-0.4.2-x86_64.AppImage --selftest
+QT_QPA_PLATFORM=offscreen ./dist/Arena-7-Lighting-0.4.3-x86_64.AppImage --selftest
 ```
 
 The tests need PySide6 with WebEngine and `lupa`. They use temporary folders and stand-ins for the speakers, the

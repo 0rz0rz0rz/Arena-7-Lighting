@@ -17,7 +17,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # No __version__ in the project; bump here for each release.
-version="0.4.2"
+version="0.4.3"
 arch="$(uname -m)"
 
 "$here/fetch-pinned.sh" "$work" "$arch"
@@ -101,7 +101,10 @@ rm -rf "$pyside/Qt/qml" "$pyside/Qt/metatypes" "$pyside/include" "$pyside/glue" 
     "$pyside"/Qt/plugins/{designer,multimedia,qmltooling,sceneparsers,assetimporters,geometryloaders,renderers,renderplugins,sqldrivers,sensors,geoservices,webview,texttospeech,canbus,scxmldatamodel}
 for tool in assistant balsam balsamui designer linguist lrelease lupdate qmlformat qmllint qmlls qsb \
     uic rcc deploy; do rm -rf "${pyside:?}/$tool"; done
-rm -rf "${pyside:?}"/pyside6-*
+# uic and rcc are GPL-only (with an exception for their output, not for the
+# tools); the pyside6-* commands only start tools that are gone.
+rm -rf "${pyside:?}"/pyside6-* "$pyside"/Qt/libexec/{uic,rcc} "$pyside/typesystems"
+rm -f "$appdir"/usr/bin/pyside6-* "$appdir"/opt/python*/bin/pyside6-*
 # Qt/qml is gone, so the Quick Controls styles, dialogs, templates and Labs
 # modules can never be imported; the compositor, UiTools and QML compiler
 # libraries serve other Qt tools only.
@@ -151,8 +154,9 @@ gpl="$(find "$appdir" \( -name 'libreadline*' -o -name 'libgdbm*' -o -name 'libQ
     -o -name 'libQt6Coap*' -o -name 'libQt6Graphs*' -o -name 'libQt6Charts*' -o -name 'libQt6DataVisualization*' \
     -o -name 'libQt6Grpc*' -o -name 'libQt6Protobuf*' -o -name 'libQt6HttpServer*' -o -name 'libQt6Lottie*' \
     -o -name 'libQt6Mqtt*' -o -name 'libQt6NetworkAuth*' -o -name 'libQt6QmlCompiler*' -o -name 'libQt6Quick3D*' \
-    -o -name 'libQt6QuickTimeline*' -o -name 'libQt6VirtualKeyboard*' -o -name 'libQt6WaylandCompositor*' \) )"
-[ -z "$gpl" ] || { echo "GPL-only libraries in the AppImage:" >&2; echo "$gpl" >&2; exit 1; }
+    -o -name 'libQt6QuickTimeline*' -o -name 'libQt6VirtualKeyboard*' -o -name 'libQt6WaylandCompositor*' \
+    -o -path '*/libexec/uic' -o -path '*/libexec/rcc' -o -path '*/bin/pyside6-*' \) )"
+[ -z "$gpl" ] || { echo "GPL-only parts in the AppImage:" >&2; echo "$gpl" >&2; exit 1; }
 
 chmod -R a+rX "$appdir"
 # The verified appimagetool, extracted so packaging needs no FUSE.
