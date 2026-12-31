@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Daemon hardening tests for arena-7-lighting/ambient.py (USB link-loss).
+"""Daemon hardening tests for arena-7-lighting-app/ambient.py (USB link-loss).
 
 Sandboxed: temp config dirs, fake hidraw handles and mocks only — never
 opens /dev/hidraw*, never reads the real ~/.config/arena-7-lighting/, never
@@ -31,10 +31,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-# ambient.py lives in the hyphenated arena-7-lighting/ dir and imports
+# ambient.py lives in the arena-7-lighting-app/ dir and imports
 # arena_rgb + sampler flatly, so the dir goes on sys.path (not importable
 # as a package name).
-sys.path.insert(0, str(ROOT / "arena-7-lighting"))
+sys.path.insert(0, str(ROOT / "arena-7-lighting-app"))
 
 import ambient  # noqa: E402
 import arena_rgb  # noqa: E402  (same module object ambient.arena_rgb resolves to)

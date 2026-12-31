@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 HELPER_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                          "noctalia-plugin", "arena-7-lighting")
+                          "arena-7-lighting")
 sys.path.insert(0, HELPER_DIR)
 import arena_helper as helper  # noqa: E402
 
@@ -424,7 +424,7 @@ class TestIdentify(HelperTestBase):
 class TestIcons(unittest.TestCase):
     def test_icon_names_exist(self):
         # Noctalia logs a warning on every redraw for a name it does not know.
-        core = os.path.join(HELPER_DIR, "..", "..", "arena-7-lighting")
+        core = os.path.join(HELPER_DIR, "..", "arena-7-lighting-app")
         with open(os.path.join(core, "host", "web", "fonts", "tabler-map.json")) as fh:
             known = json.load(fh)
         used = set()

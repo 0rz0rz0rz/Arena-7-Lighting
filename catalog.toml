@@ -1,0 +1,13 @@
+# Written by tools/catalog.py. Noctalia reads it when this repository is added by its link.
+
+[[plugin]]
+id = "0rz0rz0rz/arena-7-lighting"
+name = "Arena 7 Lighting"
+version = "0.4.1"
+author = "0rz0rz0rz"
+license = "MIT"
+icon = "bulb"
+description = "Light the SteelSeries Arena 7 speakers from your screen or in your own colors, zone by zone, with presets."
+plugin_api = 43
+dependencies = ["python3", "systemctl", "grim"]
+tags = ["bar", "panel", "service", "hardware", "audio", "utility"]

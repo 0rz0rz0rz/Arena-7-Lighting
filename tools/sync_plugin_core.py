@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = ROOT / "arena-7-lighting"
-PLUGIN = ROOT / "noctalia-plugin" / "arena-7-lighting"
+CORE = ROOT / "arena-7-lighting-app"
+PLUGIN = ROOT / "arena-7-lighting"
 MODULES = ("ambient.py", "arena_rgb.py", "sampler.py", "sessionwatch.py", "wlcapture.py")
 COPIES = {
     **{PLUGIN / "arena_core" / name: CORE / name for name in MODULES},

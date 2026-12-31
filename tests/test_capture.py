@@ -15,8 +15,8 @@ from unittest.mock import patch
 
 from host_support import ROOT
 
-if str(ROOT / "arena-7-lighting") not in sys.path:
-    sys.path.insert(0, str(ROOT / "arena-7-lighting"))
+if str(ROOT / "arena-7-lighting-app") not in sys.path:
+    sys.path.insert(0, str(ROOT / "arena-7-lighting-app"))
 
 import sampler  # noqa: E402
 import wlcapture  # noqa: E402

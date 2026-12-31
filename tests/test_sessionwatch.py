@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "arena-7-lighting"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "arena-7-lighting-app"))
 
 import sessionwatch as sw  # noqa: E402
 

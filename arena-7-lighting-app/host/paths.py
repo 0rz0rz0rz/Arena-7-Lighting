@@ -5,7 +5,7 @@ import os
 
 PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLED_UI = os.path.join(PACKAGE_DIR, "ui_shared")  # copied in by the AppImage build
-CHECKOUT_UI = os.path.normpath(os.path.join(PACKAGE_DIR, "..", "noctalia-plugin", "arena-7-lighting"))
+CHECKOUT_UI = os.path.normpath(os.path.join(PACKAGE_DIR, "..", "arena-7-lighting"))
 
 
 def shared_ui_dir():
@@ -16,7 +16,7 @@ def shared_ui_dir():
             return candidate
     raise FileNotFoundError(
         "The shared UI (panel.luau) was not found. Run from a checkout of Arena 7 Lighting, or set "
-        "ARENA_7_LIGHTING_UI_DIR to the noctalia-plugin/arena-7-lighting directory."
+        "ARENA_7_LIGHTING_UI_DIR to the arena-7-lighting directory."
     )
 
 

@@ -18,8 +18,8 @@ except ImportError:  # pragma: no cover - lupa is a runtime dependency of the ap
     lupa = None
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST_DIR = ROOT / "arena-7-lighting" / "host"
-PLUGIN_DIR = ROOT / "noctalia-plugin" / "arena-7-lighting"
+HOST_DIR = ROOT / "arena-7-lighting-app" / "host"
+PLUGIN_DIR = ROOT / "arena-7-lighting"
 HELPER = PLUGIN_DIR / "arena_helper.py"
 
 

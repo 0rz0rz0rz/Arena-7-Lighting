@@ -6,7 +6,7 @@ Arena 7 Lighting itself is MIT licensed, see [LICENSE](LICENSE). This page lists
 
 | Part | License | Copyright |
 | --- | --- | --- |
-| [Tabler Icons](https://github.com/tabler/tabler-icons) font, in `arena-7-lighting/host/web/fonts/` | MIT, [text](arena-7-lighting/host/web/fonts/LICENSE-tabler-icons.txt) | 2020-2025 Paweł Kuna |
+| [Tabler Icons](https://github.com/tabler/tabler-icons) font, in `arena-7-lighting-app/host/web/fonts/` (in the AppImage: `arena-7-lighting/host/web/fonts/`) | MIT, [text](arena-7-lighting-app/host/web/fonts/LICENSE-tabler-icons.txt) | 2020-2025 Paweł Kuna |
 | USB protocol of the speakers, learned from [Prismatic for macOS](https://github.com/szamski/Prismatic-for-macOS) | MIT, the same text as [LICENSE](LICENSE) | 2026 Maciej Szamowski |
 
 The Noctalia plugin contains no other third-party software.

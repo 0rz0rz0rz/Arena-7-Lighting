@@ -66,6 +66,14 @@ class PackageTests(unittest.TestCase):
                                capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stderr + "run tools/sync_plugin_core.py")
 
+    def test_the_catalog_matches(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import catalog
+        self.assertEqual(catalog.CATALOG.read_text(encoding="utf-8"), catalog.render(), "run tools/catalog.py")
+
+    def test_the_old_plugin_path_still_works(self):
+        self.assertTrue((ROOT / "noctalia-plugin" / "arena-7-lighting" / "plugin.toml").is_file())
+
     def test_readme_names_the_manifest_version(self):
         manifest = tomllib.loads((PLUGIN_DIR / "plugin.toml").read_text())
         self.assertIn("| Version | `%s` |" % manifest["version"], (PLUGIN_DIR / "README.md").read_text())

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from host_support import lupa
 
-PLUGIN = Path(__file__).resolve().parents[1] / "noctalia-plugin" / "arena-7-lighting"
+PLUGIN = Path(__file__).resolve().parents[1] / "arena-7-lighting"
 BAR, HELPER = PLUGIN / "bar.luau", PLUGIN / "lib" / "helper.luau"
 STAND_INS = """
 calls, view = {}, {}

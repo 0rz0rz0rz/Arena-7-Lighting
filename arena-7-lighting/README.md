@@ -1,162 +1,110 @@
-# Arena 7 Lighting — app from source
+# Arena 7 Lighting
 
-<img src="../docs/screenshots/app.webp" alt="App window with every zone on Ambient" width="260"> <img src="../docs/screenshots/app-color.webp" alt="App window editing a static color" width="260"> <img src="../docs/screenshots/app-settings.webp" alt="App window with the global settings and presets" width="260">
+Control the lights of SteelSeries Arena 7 speakers from Noctalia. The speakers follow the colors of your screen, each
+side its own half, or every zone runs its own style: a static color, a color cycle, breathing or off.
 
-Lighting for SteelSeries Arena 7 speakers on Linux. The speakers follow the colors of your screen, each side its own
-half, or every zone runs its own style. This page is about running the app from its source code.
+![The panel over a slowly changing picture: each speaker's lights take the color of their half of the screen](https://raw.githubusercontent.com/0rz0rz0rz/Arena-7-Lighting/main/docs/screenshots/panel.gif)
 
-There are two easier ways: the **AppImage**, one file to download and open ([how](../README.md#a-appimage)), and the
-**plugin** for the Noctalia shell ([how](../README.md#b-noctalia-plugin)).
+## Plugin
+
+| Field | Value |
+| --- | --- |
+| ID | `0rz0rz0rz/arena-7-lighting` |
+| Entries | Bar widget: `bar`; panel: `main`; service: `lights` |
+| Version | `0.4.1` |
+| Needs Noctalia | `5.4.0` or newer (plugin API 43) |
+
+## Requirements
+
+- **SteelSeries Arena 7** speakers, connected by USB. Other models do not work.
+- `python3` 3.11 or newer. No Python packages are needed.
+- Your admin password, once, to allow access to the speakers (step 3 below).
+- For the **Ambient** style, a desktop that lets programs read the screen: a Wayland compositor that offers
+  `ext-image-copy-capture-v1` or works with `grim`. With several monitors or a rotated one, `grim` must be installed.
+  The other styles need neither.
+- Optional: `systemctl`, only if you installed the login service of the
+  [app from source](https://github.com/0rz0rz0rz/Arena-7-Lighting). The plugin then controls that service.
 
 ## Setup
 
-### Step 1: Allow access to the speakers
+1. Install the plugin: [how](https://github.com/0rz0rz0rz/Arena-7-Lighting#a-noctalia-plugin). If it is already in
+   Noctalia's list, enable it in the settings under **Plugins**.
+2. Open Noctalia's settings, click your bar (for example **Bar: default**) and add the **Arena 7 Lighting** widget
+   (`bar`) in the tab **Widget List**. A light bulb appears in the bar.
+3. Click the light bulb. If the panel says **No access to the speakers**, Linux still blocks them. You fix this once:
+   1. Press **Copy command** in the panel.
+   2. Paste it into a terminal and press Enter. Type your password when asked; nothing shows while you type.
+   3. Unplug the speakers' USB cable and plug it back in.
+4. Press **Start** in the panel. It now says **Lights running** and the speakers light up.
+5. To have the lights come on every time, scroll down in the panel and switch on **Start with Noctalia**.
 
-Linux blocks programs from controlling the speakers until you allow it. You do this once. If you already did it for the
-AppImage or the plugin, go to step 2.
-
-1. Open a terminal, paste both lines and press Enter. Type your password when asked; nothing shows while you type.
-
-   ```sh
-   echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1a00", GROUP="input", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-arena-7-lighting.rules
-   sudo udevadm control --reload
-   ```
-
-   The terminal prints the long line once more. That is normal.
-2. **Unplug the speakers' USB cable and plug it back in.** The permission only works after that.
-
-### Step 2: Install what the app needs
-
-On Arch Linux and its relatives:
+If you prefer to type the command from step 3 yourself:
 
 ```sh
-sudo pacman -S --needed git python pyside6 qt6-webengine python-lupa
+echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1a00", GROUP="input", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-arena-7-lighting.rules
+sudo udevadm control --reload
 ```
 
-Elsewhere, install `git`, Python 3.11 or newer, PySide6 with WebEngine, and `lupa`. Also install `grim` if you have
-several monitors or a rotated one.
+## Usage
 
-### Step 3: Download and start it
+On the light bulb in the bar:
+
+- **Click** opens or closes the panel.
+- **Scroll** changes the brightness in steps of 10%.
+- **Right click** fades the lights out and back in; every zone keeps its style. If the lights are not running, it starts
+  them.
+
+The panel also opens from a terminal or a keybind:
 
 ```sh
-git clone https://github.com/0rz0rz0rz/Arena-7-Lighting.git ~/Arena-7-Lighting
-cd ~/Arena-7-Lighting
-python3 arena-7-lighting/main.py
+noctalia msg panel-toggle 0rz0rz0rz/arena-7-lighting:main
 ```
 
-A window opens. Press **Start**: it now says **Lights running** and the speakers light up.
+In the panel:
 
-You can close the window; the lights stay on. To open it again, run the last two lines once more.
-
-### Step 4 (optional): Start the lights at login
-
-This sets up a small login service (a systemd user service), so the lights come on when you log in. Skip it if you use
-the Noctalia plugin,
-which can start the lights itself.
-
-1. In the window, press **Stop** if the lights are running.
-2. In a terminal, go to the project folder and paste these lines:
-
-   ```sh
-   cd ~/Arena-7-Lighting
-   mkdir -p ~/.config/systemd/user
-   sed "s|__ARENA_DIR__|$PWD/arena-7-lighting|" arena-7-lighting/arena-7-lighting.service > ~/.config/systemd/user/arena-7-lighting.service
-   systemctl --user daemon-reload
-   systemctl --user enable --now arena-7-lighting.service
-   ```
-
-3. The speakers light up now and at every login. Open the window again: it has a new switch, **Start on login**, to turn
-   this off and on.
-
-If you move the project folder later, do step 4 again.
-
-To remove the service:
-
-```sh
-systemctl --user disable --now arena-7-lighting.service
-rm ~/.config/systemd/user/arena-7-lighting.service
-systemctl --user daemon-reload
-```
-
-### Updating
-
-```sh
-git -C ~/Arena-7-Lighting pull
-```
-
-Then open the window and press **Stop** and then **Start** once.
-
-## Using the window
-
-- **At the top** you see whether the lights are running and the speakers are connected, with **Start** or **Stop**.
-  After
-  **Stop** the speakers keep their last color. To make them dark, set **All zones** to **Off** instead of pressing
-  **Stop**.
 - **All zones** sets every zone to Ambient, Cycle or Off.
 - **The drawing** shows the colors on the speakers right now. Click a zone to edit it: the glow behind a speaker is its
   rear zone, the foot its base zone. **Identify** blinks it on the real speaker.
-- **Style** of the picked zone:
-
-  | Style | What it does |
-  | --- | --- |
-  | Ambient | Follows the colors on that side of the screen |
-  | Static color | Stays on one color |
-  | Color cycle | Runs through all colors; **Hue offset** shifts this zone's colors against the others |
-  | Breathing | Fades one color in and out |
-  | Off | Stays dark |
-
-  The dots under the color picker are your favorites, then the last colors you used. **Keep** adds the current color to
-  the favorites, up to 8.
+- **Style** of the picked zone: Ambient (follows the screen), Static color, Color cycle, Breathing or Off. **Keep** adds
+  a color to your favorites.
 - **Global** has the settings for all zones:
+  - **Brightness**
+  - **Update rate**: how often the screen is read. Lower uses less CPU.
+  - **Color speed**: how fast Ambient follows the screen. Lower is calmer.
+  - **Vividness**: makes Ambient more colorful. 0 shows the plain screen color.
+  - **Fade out when locked or asleep** and **Start with Noctalia**
+- **Presets** store the whole look under a name.
 
-  | Setting | What it does |
-  | --- | --- |
-  | Brightness | For all zones together |
-  | Update rate | How often the screen is read. Lower uses less CPU; the lights stay smooth either way |
-  | Color speed | How fast Ambient follows the screen. Lower is calmer |
-  | Vividness | Makes Ambient more colorful, useful on dark or grey desktops. 0 shows the plain screen color |
-  | Fade out when locked or asleep | The lights go out while the screen is locked or the computer sleeps |
-  | Start on login | Only there with the login service from step 4 |
-
-- **Presets**: type a name and press **Save** to store the whole look, pick one and press **Load** to get it back. The
-  trash button deletes it. Deleting and replacing ask for a second click. A preset never changes the two switches under
-  Global.
-
-Every change reaches the lights within about a second.
-
-## Something does not work?
-
-| What you see | What to do |
+| One zone's color | Global settings |
 | --- | --- |
-| **No access to the speakers** | Repeat step 1, and do not forget to unplug the USB cable and plug it back in. |
+| ![The editor of a zone with a static color, favorites and recent colors](screenshot-color.webp) | ![Sliders for brightness, update rate, color speed and vividness, and two switches](screenshot-global.webp) |
+
+## Problems
+
+| Problem | Solution |
+| --- | --- |
+| **No access to the speakers** | Do step 3 of the setup, and do not forget to unplug the USB cable and plug it back in. |
 | **Speakers not connected** | Check the USB cable. `lsusb` must list `1038:1a00`; if it does not, try another USB port. |
-| **Ambient** only glows dim grey, other styles work | Your desktop does not let programs read the screen. [How to check](../README.md#something-does-not-work) |
-| The lights do not go out on the lock screen | Your lock screen must report to systemd-logind, as Noctalia's does. |
-| The speakers stay lit after **Stop** | They keep their last color. To make them dark, set **All zones** to **Off** instead of pressing **Stop**. |
+| **Ambient** only glows dim grey, other styles work | Your desktop does not let programs read the screen. Install `grim` and run `grim test.png`: Ambient works if that makes a picture of your screen. |
+| The speakers stay lit after **Stop** | They keep their last color. To make them dark, set **All zones** to **Off** instead of pressing **Stop**, or right click the light bulb while the lights are running. |
 | The colors jump between two looks | Two lighting programs are running, for example the AppImage and the login service of the app from source. `pgrep -af ambient.py` lists them. Use only one. |
-| The login service does not start | See why with `journalctl --user -u arena-7-lighting.service -n 20`. |
-| Your settings look different after an update | Very old settings were converted. The old file is `config.json.v1.bak`, see below. |
+| Something else | Look into `~/.cache/noctalia/noctalia.log`; messages from the lights are marked `lights:`. |
 
-## Where your settings live
+## Notes
 
-Everything is in `~/.config/arena-7-lighting/`:
-
-| File | What it holds |
-| --- | --- |
-| `config.json` | Your settings |
-| `presets.json` | Your presets |
-| `colors.json` | Favorite and recent colors |
-| `config.json.v1.bak` | Your settings from before they were converted, if they came from a very old version |
-| `config.json.damaged` | A copy of a settings file that could not be read, for example after a typo. The window then says so and shows the defaults |
-| `daemon.pid`, `.lock` | Used by the app itself |
-
-## How it works
-
-- The window (`main.py`) shows the same panel as the Noctalia plugin and takes its colors from Noctalia, KDE or Qt,
-  whichever it finds. It changes the settings; `ambient.py`, the daemon, reads
-  them and controls the lights.
-- **Start** and **Stop** control the login service if it is installed, otherwise the daemon directly.
-- With one unrotated monitor the compositor hands over changed pictures directly. Otherwise `grim` takes each picture,
-  which needs about three times the CPU.
-- The lights are refreshed 60 times a second, with colors blended between two pictures.
-- How Ambient picks its colors, and how to run the tests: [main README](../README.md#how-ambient-picks-its-colors).
+- **Your screen's content stays on your computer.** Ambient reduces each picture to two colors in memory; nothing is
+  saved or sent. The plugin makes no network connections.
+- **Processes**: `python3 arena_helper.py <command>` for each change; while the lights run, `python3 ambient.py`, a
+  background process that ends when you press **Stop**, disable the plugin or quit Noctalia. It runs `grim` where direct
+  capture is not possible. With the login service of the app from source installed, `systemctl --user` with `is-active`,
+  `is-enabled`, `start`, `stop`, `enable` or `disable` for `arena-7-lighting.service` replaces the background process.
+- **Files written**: `~/.config/arena-7-lighting/` holds `config.json`, `presets.json`, `colors.json`, `daemon.pid`, a
+  lock file and, for old or damaged files, a copy with the ending `.v1.bak` or `.damaged`. Two small files in
+  `$XDG_RUNTIME_DIR` carry the live colors and the Identify request. Requests to the helper and Python's cache are in
+  the plugin's data directory.
+- **Devices and system services**: it writes to the speakers' `/dev/hidraw*` device and nothing else in `/dev`. It
+  listens to systemd-logind on the system bus for locking and sleep, and delays sleep until the lights have faded out,
+  2 seconds at most.
+- **After uninstalling**, `~/.config/arena-7-lighting/` and the udev rule stay. Remove them by hand if you like.
+- `arena_core/` is the lighting program shared with the app, included so that the plugin works alone.
+- The code is under the MIT License, see `LICENSE`.

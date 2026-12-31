@@ -1,5 +1,5 @@
 --!nonstrict
--- Arena 7 Lighting panel: the one UI of the Noctalia plugin and the standalone app (arena-7-lighting/host).
+-- Arena 7 Lighting panel: the one UI of the Noctalia plugin and the standalone app (arena-7-lighting-app/host).
 -- Every action goes through lib/helper.luau (arena_helper.py); the daemon (ambient.py) renders the lights.
 -- Layout: status, "all zones" row, a drawing of the speakers to pick a zone on, an editor for that zone
 -- that only shows the controls its style uses, then global settings and presets.
