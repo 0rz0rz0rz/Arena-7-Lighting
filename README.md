@@ -114,6 +114,8 @@ chmod +x Arena-7-Lighting-0.4.4-x86_64.AppImage
 
 You can close the window; the lights stay on. Open it again to change something or to press **Stop**.
 
+To add it to the menu, [install it](#install).
+
 **To update**, download the new file and use it instead of the old one. Then open it, and press **Stop** and **Start**
 once.
 
@@ -139,7 +141,54 @@ once.
 4. Optional: to have the lights come on at every login, follow
    [step 4 in the app README](arena-7-lighting-app/README.md#step-4-optional-start-the-lights-at-login).
 
+To add it to the menu, [install it](#install).
+
 **To update**, run `git -C ~/Arena-7-Lighting pull`, open the window, and press **Stop** and then **Start** once.
+
+### Install
+
+`tools/install.sh` from the source code adds the app to the menu, for your user only. It needs `git`, but no admin
+password. It works for both B and C.
+
+Get the source code, unless you have it already:
+
+```sh
+git clone https://github.com/0rz0rz0rz/Arena-7-Lighting.git ~/Arena-7-Lighting
+```
+
+Then run this line for the source code:
+
+```sh
+~/Arena-7-Lighting/tools/install.sh
+```
+
+Or this one for the AppImage, with the place where you keep it:
+
+```sh
+~/Arena-7-Lighting/tools/install.sh ~/Downloads/Arena-7-Lighting-0.4.4-x86_64.AppImage
+```
+
+Keep the folder or the AppImage where it is: the app runs from there. **After an update**, run the same line again; an
+AppImage has a new name each time. The script does not [allow access to the
+speakers](#first-allow-access-to-the-speakers); it tells you if that is still missing.
+
+### Uninstall
+
+Press **Stop** in the window first, or the lights keep running. If you set up the login service, [remove
+it](arena-7-lighting-app/README.md#step-4-optional-start-the-lights-at-login) too.
+
+```sh
+~/Arena-7-Lighting/tools/install.sh --remove
+```
+
+This takes the app out of the menu again. Then delete the folder `~/Arena-7-Lighting` and the AppImage. Your settings
+and presets stay in `~/.config/arena-7-lighting/`; delete that folder too if you don't want to keep them and don't use
+the plugin, which shares them.
+
+To take back the access to the speakers, run `sudo rm /etc/udev/rules.d/70-arena-7-lighting.rules`. The plugin needs it
+too.
+
+The plugin is separate: [remove it in Noctalia](#a-noctalia-plugin).
 
 ### Good to know
 
@@ -178,7 +227,7 @@ several monitors or a rotated one. The other styles do not need any of this.
 | `tests/` | Tests. They need PySide6 with WebEngine and `lupa`. |
 | `catalog.toml` | What Noctalia reads to install the plugin by its link |
 | `noctalia-plugin/` | A link to the plugin, for installs from before it moved |
-| `tools/` | `sync_plugin_core.py` (copies the daemon, the udev rule and the license into the plugin), `catalog.py` (writes `catalog.toml`) |
+| `tools/` | `install.sh`, `sync_plugin_core.py` (copies the daemon, the udev rule and the license into the plugin), `catalog.py` (writes `catalog.toml`) |
 
 ```sh
 python3 tests/run.py                                        # all tests
